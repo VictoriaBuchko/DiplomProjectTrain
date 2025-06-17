@@ -1,0 +1,107 @@
+﻿@{
+    ViewData["Title"] = "Пошук квитків";
+    var stations = ViewBag.Stations as List<train2.Models.Stations>;
+    var isLoggedIn = ViewBag.IsLoggedIn as bool? ?? false;
+}
+
+<div class="header-container">
+    <div class="logo">
+        <a href="/">
+            <i class="bi bi-train-front"></i> ЗалізничніКвитки
+        </a>
+    </div>
+    
+    <div class="top-nav">
+    @if (isLoggedIn)
+    {
+        <div class="user-menu">
+            @if (ViewBag.UserRole == "group_admins")
+            {
+                <a asp-controller="Admin" asp-action="AdminMenu" class="nav-button admin-button">
+                    <i class="bi bi-gear"></i> Адмін-панель
+                </a>
+            }
+            @if (ViewBag.UserRole == "group_managers" || ViewBag.UserRole == "group_admins")
+            {
+                <a asp-controller="Manager" asp-action="Index" class="nav-button manager-button">
+                    <i class="bi bi-person-badge"></i> Панель менеджера
+                </a>
+            }
+            @if (ViewBag.UserRole == "group_accountants" || ViewBag.UserRole == "group_admins")
+            {
+                <a asp-controller="Accountant" asp-action="Index" class="nav-button manager-button">
+                    <i class="bi bi-person-badge"></i> Панель бухгалтера
+                </a>
+            }
+            <a asp-controller="Account" asp-action="Logout" class="nav-button">Вийти</a>
+            <a asp-controller="Account" asp-action="Profile" class="nav-icon" title="Особистий кабінет">
+                <i class="bi bi-person-circle"></i>
+            </a>
+        </div>
+    }
+    else
+    {
+        <div class="auth-buttons">
+            <a asp-controller="Account" asp-action="Login" class="nav-button">Увійти</a>
+            <a asp-controller="Account" asp-action="Register" class="nav-button secondary">Реєстрація</a>
+        </div>
+    }
+</div>
+</div>
+
+<div class="hero-section">
+    <div class="hero-content">
+        <h1>Квитки на потяг онлайн</h1>
+        <p>Швидкий та зручний пошук залізничних квитків по всій країні</p>
+    </div>
+</div>
+
+<div class="search-container">
+    <form asp-action="Index" method="post" class="search-form">
+        <div class="form-section">
+            <label for="fromStation">Звідки</label>
+            <select name="fromStation" required>
+                <option disabled selected>Оберіть станцію</option>
+                @foreach (var station in stations)
+                {
+                    <option value="@station.station_name">@station.station_name</option>
+                }
+            </select>
+        </div>
+
+        <div class="form-section">
+            <label for="toStation">Куди</label>
+            <select name="toStation" required>
+                <option disabled selected>Оберіть станцію</option>
+                @foreach (var station in stations)
+                {
+                    <option value="@station.station_name">@station.station_name</option>
+                }
+            </select>
+        </div>
+
+        <div class="form-section">
+            <label for="date">Дата поїздки</label>
+            <input type="date" name="date" min="@DateTime.Today.ToString("yyyy-MM-dd")" required />
+        </div>
+
+        <div class="form-section">
+            <button type="submit" class="search-button">
+                <i class="bi bi-search"></i> Знайти
+            </button>
+        </div>
+    </form>
+</div>
+
+<div class="features-section">
+
+    <div class="feature">
+        <i class="bi bi-ticket-perforated"></i>
+        <h3>Онлайн бронювання</h3>
+        <p>Найпопулярніші маршрути</p>
+    </div>
+
+</div>
+@section Styles {
+    <link rel="stylesheet" href="~/css/pages/home/Index.css" />
+}
