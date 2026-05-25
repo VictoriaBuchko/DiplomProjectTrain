@@ -1,15 +1,14 @@
-﻿using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Authentication.Cookies;
 using Npgsql;
-using System.Data;
-using train2.Models;
+using System.Security.Claims;
+using train4.Models;
 using train4.Services.Base;
 using train4.Services.Interfaces;
-
+using AuthExt = Microsoft.AspNetCore.Authentication.AuthenticationHttpContextExtensions;
 
 namespace train4.Services.Implementation
 {
-    public class AuthenticationService : BaseDatabaseService, Interfaces.IAuthenticationService
+    public class AuthenticationService : BaseDatabaseService, IAuthenticationService
     {
         public AuthenticationService(
             IConfiguration configuration,
@@ -17,126 +16,139 @@ namespace train4.Services.Implementation
             ILogger<AuthenticationService> logger)
             : base(configuration, httpContextAccessor, logger) { }
 
-        public async Task<(bool Success, string ErrorMessage)> ConnectAsync(string login, string password, string email = null)
+        // ─── ПІДКЛЮЧЕННЯ ТА АВТОРИЗАЦІЯ ───────────────────────────────────────────
+
+        /// <summary>
+        /// Автентифікує користувача через реальне підключення до PostgreSQL.
+        /// Якщо підключення вдалось — зберігає дані в сесію та підписує Cookie.
+        /// </summary>
+        public async Task<(bool Success, string ErrorMessage)> ConnectAsync(
+            string login, string password, string email = null)
         {
             try
             {
-                // 1. Побудова нового рядка підключення без пулінгу
-                var builder = new Npgsql.NpgsqlConnectionStringBuilder
+                // Перевірка: спроба підключення до PostgreSQL від імені користувача
+                // Pooling=false — гарантує нове з'єднання, не з пулу
+                var connBuilder = new NpgsqlConnectionStringBuilder
                 {
                     Host = DefaultHost,
                     Port = int.TryParse(DefaultPort, out var port) ? port : 5432,
                     Database = DefaultDatabase,
                     Username = login,
                     Password = password,
-                    Pooling = false // ⬅️ це головне
+                    Pooling = false
                 };
 
-                using var conn = new NpgsqlConnection(builder.ToString());
-
-                // 2. Відкрити з'єднання (воно точно нове, буде в логах)
+                using var conn = new NpgsqlConnection(connBuilder.ToString());
                 await conn.OpenAsync();
 
-                // 3. Перевірка користувача
-                string query = @"
-                                SELECT COUNT(*) 
-                                FROM my_client_info 
-                                WHERE login = @login;";
+                // Перевірка: чи є запис про клієнта у представленні my_client_info
+                // (адміністратори та службові ролі можуть не мати запису — це нормально)
+                using var checkCmd = new NpgsqlCommand(
+                    "SELECT COUNT(*) FROM my_client_info WHERE login = @login", conn);
+                checkCmd.Parameters.AddWithValue("login", login);
+                var count = Convert.ToInt32(await checkCmd.ExecuteScalarAsync());
 
-                using var cmd = new NpgsqlCommand(query, conn);
-                cmd.Parameters.AddWithValue("login", login);
-                var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-
-                if (count == 0)
-                {
-                    return (false, "Користувача не знайдено у my_client_info або немає доступу");
-                }
-
-                // 4. Зберегти авторизацію в сесію
+                // Зберігаємо облікові дані в сесію для подальших запитів
                 var session = _httpContextAccessor.HttpContext?.Session;
                 session?.SetString("db_user", login);
                 session?.SetString("db_password", password);
 
-                // 5. Отримати коротку інформацію про клієнта
-                var client = await GetClientByLoginAsync(login);
-                if (client != null)
+                // Отримуємо роль PostgreSQL-користувача через системне представлення
+                var userInfo = await GetCurrentUserInfoAsync();
+                session?.SetString("user_role", userInfo.Role);
+
+                // Зберігаємо дані клієнта (якщо є запис у таблиці client)
+                if (count > 0)
                 {
-                    session?.SetString("client_name", client.client_name);
-                    session?.SetString("client_surname", client.client_surname);
-                    session?.SetInt32("client_id", client.client_id);
+                    var client = await GetClientByLoginAsync(login);
+                    if (client != null)
+                    {
+                        session?.SetString("client_name", client.client_name);
+                        session?.SetString("client_surname", client.client_surname);
+                        session?.SetInt32("client_id", client.client_id);
+                    }
                 }
 
-                return (true, null);
+                // Підписуємо Cookie Authentication для підтримки [Authorize] атрибутів
+                await SignInWithCookieAsync(login, userInfo.Role);
+
+                _logger.LogInformation("Успішний вхід користувача {Login} з роллю {Role}",
+                    login, userInfo.Role);
+
+                return (true, string.Empty);
+            }
+            catch (NpgsqlException ex) when (ex.SqlState == "28P01")
+            {
+                // Код 28P01 — неправильний пароль PostgreSQL
+                _logger.LogWarning("Невдала спроба входу для користувача {Login}: невірний пароль", login);
+                return (false, "28P01");
+            }
+            catch (NpgsqlException ex) when (ex.SqlState == "28000")
+            {
+                // Код 28000 — користувач не існує або немає прав
+                _logger.LogWarning("Невдала спроба входу для користувача {Login}: {Message}", login, ex.Message);
+                return (false, ex.Message);
             }
             catch (NpgsqlException ex)
             {
-                _logger.LogError(ex, "Помилка підключення до бази даних");
-                return (false, $"Помилка авторизації: {ex.Message}");
+                _logger.LogError(ex, "Помилка підключення до бази даних для користувача {Login}", login);
+                return (false, ex.Message);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Неочікувана помилка при авторизації");
+                _logger.LogError(ex, "Неочікувана помилка при авторизації користувача {Login}", login);
                 return (false, "Неочікувана помилка при авторизації");
             }
         }
 
-      
-
-        public async Task<(string Username, string Role)> GetCurrentUserInfoAsync()
+        /// <summary>
+        /// Підписує Cookie Authentication з Claims ролі та імені користувача.
+        /// Це дозволяє використовувати [Authorize(Roles = "...")] атрибути на контролерах.
+        /// </summary>
+        private async Task SignInWithCookieAsync(string login, string role)
         {
-            string username = "Гість";
-            string role = "guest";
-            try
+            var httpContext = _httpContextAccessor.HttpContext;
+            if (httpContext == null) return;
+
+            var claims = new List<Claim>
             {
-                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-                await conn.OpenAsync();
+                new Claim(ClaimTypes.Name, login),
+                new Claim(ClaimTypes.Role, role),
+                new Claim("pg_role", role)  // зручно для перевірки у Views
+            };
 
-                // Получаем информацию о пользователе через VIEW одним запросом
-                using var cmd = new NpgsqlCommand("SELECT username, role FROM current_user_info_view", conn);
-                using var reader = await cmd.ExecuteReaderAsync();
+            var identity = new ClaimsIdentity(
+                claims, CookieAuthenticationDefaults.AuthenticationScheme);
+            var principal = new ClaimsPrincipal(identity);
 
-                if (await reader.ReadAsync())
+            await AuthExt.SignInAsync(
+                httpContext,
+                CookieAuthenticationDefaults.AuthenticationScheme,
+                principal,
+                new Microsoft.AspNetCore.Authentication.AuthenticationProperties
                 {
-                    username = reader.GetString("username") ?? "Гість";
-                    role = reader.GetString("role") ?? "guest";
-                }
-
-                return (username, role);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Помилка отримання інформації про користувача через VIEW");
-                return ("Гість", "guest");
-            }
+                    IsPersistent = false,       // сесійний cookie
+                    ExpiresUtc = DateTimeOffset.UtcNow.AddMinutes(30)
+                });
         }
+
+        // ─── ВИХІД ────────────────────────────────────────────────────────────────
+
         public async Task LogoutAsync()
         {
             try
             {
-                // 1. Очистити сесію
-                _httpContextAccessor.HttpContext?.Session?.Clear();
+                var httpContext = _httpContextAccessor.HttpContext;
 
-                // 2. Побудувати рядок підключення з Pooling=false
-                var builder = new Npgsql.NpgsqlConnectionStringBuilder
-                {
-                    Host = DefaultHost,
-                    Port = int.TryParse(DefaultPort, out var port) ? port : 5432,
-                    Database = DefaultDatabase,
-                    Username = GuestUser,
-                    Password = GuestPassword,
-                    Pooling = false // ⬅️ ключова частина
-                };
+                // Видаляємо Cookie Authentication
+                if (httpContext != null)
+                    await AuthExt.SignOutAsync(httpContext, CookieAuthenticationDefaults.AuthenticationScheme);
 
-                // 3. Відкрити нове з’єднання, яке гарантовано потрапить у логи PostgreSQL
-                using var conn = new NpgsqlConnection(builder.ToString());
-                await conn.OpenAsync();
+                // Очищуємо сесію (db_user, db_password, user_role, client_id тощо)
+                httpContext?.Session?.Clear();
 
-                // 4. Виконати запит (щоб з’єднання не закрилось моментально без активності)
-                using var cmd = new NpgsqlCommand("SELECT current_user", conn);
-                var guestUser = (await cmd.ExecuteScalarAsync())?.ToString();
-
-                // 5. Лог в твоїй системі
-                _logger.LogInformation($"Вихід з системи. Тепер підключено як {guestUser}");
+                _logger.LogInformation("Користувач вийшов із системи");
             }
             catch (Exception ex)
             {
@@ -144,47 +156,47 @@ namespace train4.Services.Implementation
             }
         }
 
+        // ─── ІНФОРМАЦІЯ ПРО ПОТОЧНОГО КОРИСТУВАЧА ────────────────────────────────
 
-        //public async Task<Client?> GetClientByLoginAsync(string login)
-        //{
-        //    try
-        //    {
-        //        using var connection = new NpgsqlConnection(GetCurrentConnectionString());
-        //        await connection.OpenAsync();
+        /// <summary>
+        /// Отримує ім'я та групову роль поточного PostgreSQL-користувача
+        /// через системне представлення current_user_info_view.
+        /// </summary>
+        public async Task<(string Username, string Role)> GetCurrentUserInfoAsync()
+        {
+            try
+            {
+                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
+                await conn.OpenAsync();
 
-        //        string query = @"
-        //                         SELECT client_id, client_name, client_surname, login
-        //                         FROM my_client_info
-        //                         LIMIT 1";
+                using var cmd = new NpgsqlCommand(
+                    "SELECT username, role FROM current_user_info_view", conn);
+                using var reader = await cmd.ExecuteReaderAsync();
 
-        //        using var command = new NpgsqlCommand(query, connection);
-        //        using var reader = await command.ExecuteReaderAsync();
+                if (await reader.ReadAsync())
+                {
+                    return (
+                        reader.GetString(reader.GetOrdinal("username")) ?? "Гість",
+                        reader.GetString(reader.GetOrdinal("role")) ?? "guest"
+                    );
+                }
 
-        //        if (await reader.ReadAsync())
-        //        {
-        //            return new Client
-        //            {
-        //                client_id = reader.GetInt32(reader.GetOrdinal("client_id")),
-        //                client_name = reader.GetString(reader.GetOrdinal("client_name")),
-        //                client_surname = reader.GetString(reader.GetOrdinal("client_surname")),
-        //                login = reader.GetString(reader.GetOrdinal("login")),
+                return ("Гість", "guest");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка отримання інформації про поточного користувача");
+                return ("Гість", "guest");
+            }
+        }
 
-        //                // Інші поля залишаємо порожніми або null
-        //                client_patronymic = null,
-        //                email = null,
-        //                phone_number = null,
-        //                payment_info = null
-        //            };
-        //        }
+        // ─── КЛІЄНТИ ──────────────────────────────────────────────────────────────
 
-        //        return null;
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Помилка при отриманні клієнта через представлення my_client_info");
-        //        return null;
-        //    }
-        //}
+        /// <summary>
+        /// Повертає дані клієнта з представлення my_full_client_info.
+        /// Представлення автоматично фільтрує по current_user (PostgreSQL),
+        /// тому параметр login не потрібен у SQL-запиті.
+        /// </summary>
         public async Task<Client> GetClientByLoginAsync(string login)
         {
             try
@@ -192,215 +204,66 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-
+                // my_full_client_info — VIEW з WHERE login = current_user на рівні PostgreSQL
                 const string query = @"
-                SELECT client_id, client_name, client_surname, client_patronymic, 
-                       email, phone_number, payment_info, login
-                FROM client 
-                WHERE login = @login";
-                using var cmd = new NpgsqlCommand(query, conn);
-                cmd.Parameters.AddWithValue("login", login);
+                    SELECT client_id, client_name, client_surname, client_patronymic,
+                           email, phone_number, payment_info, login
+                    FROM my_full_client_info";
 
+                using var cmd = new NpgsqlCommand(query, conn);
                 using var reader = await cmd.ExecuteReaderAsync();
 
                 if (await reader.ReadAsync())
                 {
-                    var client = new Client
+                    return new Client
                     {
-                        client_id = reader.GetInt32("client_id"),
-                        client_name = reader.GetString("client_name"),
-                        client_surname = reader.GetString("client_surname"),
-                        client_patronymic = reader.IsDBNull("client_patronymic") ? null : reader.GetString("client_patronymic"),
-                        email = reader.IsDBNull("email") ? null : reader.GetString("email"),
-                        phone_number = reader.IsDBNull("phone_number") ? null : reader.GetString("phone_number"),
-                        payment_info = reader.IsDBNull("payment_info") ? null : reader.GetString("payment_info"),
-                        login = reader.GetString("login")
+                        client_id = reader.GetInt32(reader.GetOrdinal("client_id")),
+                        client_name = reader.GetString(reader.GetOrdinal("client_name")),
+                        client_surname = reader.GetString(reader.GetOrdinal("client_surname")),
+                        client_patronymic = reader.IsDBNull(reader.GetOrdinal("client_patronymic")) ? null : reader.GetString(reader.GetOrdinal("client_patronymic")),
+                        email = reader.IsDBNull(reader.GetOrdinal("email")) ? null : reader.GetString(reader.GetOrdinal("email")),
+                        phone_number = reader.IsDBNull(reader.GetOrdinal("phone_number")) ? null : reader.GetString(reader.GetOrdinal("phone_number")),
+                        payment_info = reader.IsDBNull(reader.GetOrdinal("payment_info")) ? null : reader.GetString(reader.GetOrdinal("payment_info")),
+                        login = reader.GetString(reader.GetOrdinal("login"))
                     };
-
-                    _logger.LogInformation("Retrieved client from DB: Name={Name}, Surname={Surname}, Patronymic={Patronymic}, Phone={Phone}, Email={Email}, PaymentInfo={PaymentInfo}",
-                        client.client_name, client.client_surname, client.client_patronymic, client.phone_number, client.email, client.payment_info);
-
-                    return client;
                 }
 
                 return null;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка при отриманні клієнта за логіном {Login}", login);
+                _logger.LogError(ex, "Помилка при отриманні даних клієнта {Login}", login);
                 return null;
             }
         }
-        //public async Task<(bool Success, string ErrorMessage)> UpdateClientAsync(Client client)
-        //{
-        //    try
-        //    {
-        //        using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-        //        await conn.OpenAsync();
 
-        //        string query = "SELECT update_client_info(@client_id, @client_name, @client_surname, @client_email)";
-
-        //        using var cmd = new NpgsqlCommand(query, conn);
-        //        cmd.Parameters.AddWithValue("client_id", client.client_id);
-        //        cmd.Parameters.AddWithValue("client_name", client.client_name);
-        //        cmd.Parameters.AddWithValue("client_surname", client.client_surname);
-        //        cmd.Parameters.AddWithValue("client_email", (object?)client.email ?? DBNull.Value);
-
-        //        await cmd.ExecuteNonQueryAsync();
-
-        //        return (true, null);
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Помилка при оновленні даних клієнта через функцію");
-        //        return (false, "Помилка при оновленні даних клієнта");
-        //    }
-        //}
-
-
-        public async Task<(bool Success, string ErrorMessage)> CreateClientAsync(Client client, string password)
-        {
-            try
-            {
-                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-                await conn.OpenAsync();
-
-                string query = "SELECT register_client_account(@name, @surname, @patronymic, @mail, @phone, @login, @password, @payment_info)";
-                using var cmd = new NpgsqlCommand(query, conn);
-
-                cmd.Parameters.AddWithValue("name", client.client_name);
-                cmd.Parameters.AddWithValue("surname", client.client_surname);
-                cmd.Parameters.AddWithValue("patronymic", client.client_patronymic);
-                cmd.Parameters.AddWithValue("mail", (object?)client.email ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("phone", (object?)client.phone_number ?? DBNull.Value);
-                cmd.Parameters.AddWithValue("login", client.login);
-                cmd.Parameters.AddWithValue("password", password);
-                cmd.Parameters.AddWithValue("payment_info", (object?)client.payment_info ?? DBNull.Value);
-
-                await cmd.ExecuteNonQueryAsync();
-                return (true, null);
-            }
-            catch (PostgresException pgEx)
-            {
-                _logger.LogError(pgEx, "PostgreSQL помилка при створенні клієнта через register_client_account");
-                return (false, pgEx.MessageText ?? pgEx.Message);
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Загальна помилка при реєстрації клієнта");
-                return (false, "Неочікувана помилка при реєстрації");
-            }
-        }
-
-
-        //работает запрос, предоставила доступ администратору 
-        public async Task<List<Client>> SearchClientsAsync(string query) 
-        {
-            var clients = new List<Client>();
-            try
-            {
-                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-                await conn.OpenAsync();
-
-                string sql = "SELECT * FROM search_clients(@query)";
-                using var cmd = new NpgsqlCommand(sql, conn);
-                cmd.Parameters.AddWithValue("query", query);
-
-
-                using var reader = await cmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync())
-                {
-                    clients.Add(new Client
-                    {
-                        client_id = reader.GetInt32("client_id"),
-                        client_name = reader.GetString("client_name"),
-                        client_surname = reader.GetString("client_surname"),
-                        client_patronymic = reader.GetString("client_patronymic"),
-                        login = reader.GetString("login"),
-                        email = reader.IsDBNull("email") ? null : reader.GetString("email"),
-                        phone_number = reader.IsDBNull("phone_number") ? null : reader.GetString("phone_number")
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Помилка при пошуку клієнтів за запитом: {Query}", query);
-            }
-
-            return clients;
-        }
-
-        public async Task<(bool Success, string ErrorMessage)> UpdateClientAsync(Client client)
-        {
-            try
-            {
-                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-                await conn.OpenAsync();
-
-
-                //    const string query = @"
-                //UPDATE client 
-                //SET client_name = @name, 
-                //    client_surname = @surname, 
-                //    client_patronymic = @patronymic,
-                //    email = @email, 
-                //    phone_number = @phone, 
-                //    payment_info = @paymentInfo
-                //WHERE client_id = @clientId";
-                const string query = "SELECT update_client_profile(@clientId, @name, @surname, @patronymic, @email, @phone, @paymentInfo)";
-
-                using var cmd = new NpgsqlCommand(query, conn);
-                cmd.Parameters.AddWithValue("name", client.client_name);
-                cmd.Parameters.AddWithValue("surname", client.client_surname);
-                cmd.Parameters.AddWithValue("patronymic", client.client_patronymic ?? (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("email", client.email ?? (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("phone", client.phone_number ?? (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("paymentInfo", client.payment_info ?? (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("clientId", client.client_id);
-
-                var rowsAffected = await cmd.ExecuteNonQueryAsync();
-
-                if (rowsAffected > 0)
-                {
-                    _logger.LogInformation("Профіль клієнта {ClientId} успішно оновлено", client.client_id);
-                    return (true, null);
-                }
-                else
-                {
-                    _logger.LogWarning("Клієнта з ID {ClientId} не знайдено для оновлення", client.client_id);
-                    return (false, "Клієнта не знайдено");
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Помилка при оновленні профілю клієнта {ClientId}", client.client_id);
-                return (false, "Помилка при оновленні профілю");
-            }
-        }
-
+        /// <summary>
+        /// Двоетапна перевірка перед підключенням до PostgreSQL:
+        /// перевіряє існування пари (login + email) через гостьове підключення.
+        /// Це запобігає розкриттю інформації про наявність облікового запису.
+        /// </summary>
         public async Task<bool> ValidateUserCredentialsAsync(string login, string email)
         {
             try
             {
-                // Используем безопасное подключение под guest для проверки
-                var builder = new NpgsqlConnectionStringBuilder
+                // Підключаємось від імені гостя — мінімальні права
+                var connBuilder = new NpgsqlConnectionStringBuilder
                 {
                     Host = DefaultHost,
                     Port = int.TryParse(DefaultPort, out var port) ? port : 5432,
                     Database = DefaultDatabase,
-                    Username = GuestUser, // используем guest для проверки
+                    Username = GuestUser,
                     Password = GuestPassword,
                     Pooling = false
                 };
 
-                using var conn = new NpgsqlConnection(builder.ToString());
+                using var conn = new NpgsqlConnection(connBuilder.ToString());
                 await conn.OpenAsync();
 
-                // Проверяем существование пользователя с таким логином и email
                 const string query = @"
-                SELECT COUNT(*) 
-                FROM client 
-                WHERE login = @login AND email = @email";
+                    SELECT COUNT(*)
+                    FROM v_client_login_email_check
+                    WHERE login = @login AND email = @email";
 
                 using var cmd = new NpgsqlCommand(query, conn);
                 cmd.Parameters.AddWithValue("login", login);
@@ -411,9 +274,114 @@ namespace train4.Services.Implementation
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка при перевірці даних користувача {Login}", login);
+                _logger.LogError(ex, "Помилка при перевірці облікових даних користувача {Login}", login);
                 return false;
             }
+        }
+
+        public async Task<(bool Success, string ErrorMessage)> CreateClientAsync(
+            Client client, string password)
+        {
+            try
+            {
+                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
+                await conn.OpenAsync();
+
+                const string query =
+                    "SELECT register_client_account(" +
+                    "@name, @surname, @patronymic, @mail, @phone, @login, @password, @payment_info)";
+
+                using var cmd = new NpgsqlCommand(query, conn);
+                cmd.Parameters.AddWithValue("name", client.client_name);
+                cmd.Parameters.AddWithValue("surname", client.client_surname);
+                cmd.Parameters.AddWithValue("patronymic", client.client_patronymic);
+                cmd.Parameters.AddWithValue("mail", (object?)client.email ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("phone", (object?)client.phone_number ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("login", client.login);
+                cmd.Parameters.AddWithValue("password", password);
+                cmd.Parameters.AddWithValue("payment_info", (object?)client.payment_info ?? DBNull.Value);
+
+                await cmd.ExecuteNonQueryAsync();
+
+                _logger.LogInformation("Клієнт {Login} успішно зареєстрований", client.login);
+                return (true, string.Empty);
+            }
+            catch (PostgresException pgEx)
+            {
+                _logger.LogError(pgEx, "PostgreSQL помилка при реєстрації клієнта {Login}", client.login);
+                return (false, pgEx.MessageText ?? pgEx.Message);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при реєстрації клієнта {Login}", client.login);
+                return (false, "Неочікувана помилка при реєстрації");
+            }
+        }
+
+        public async Task<(bool Success, string ErrorMessage)> UpdateClientAsync(Client client)
+        {
+            try
+            {
+                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
+                await conn.OpenAsync();
+
+                const string query =
+                    "SELECT update_client_profile(" +
+                    "@clientId, @name, @surname, @patronymic, @email, @phone, @paymentInfo)";
+
+                using var cmd = new NpgsqlCommand(query, conn);
+                cmd.Parameters.AddWithValue("clientId", client.client_id);
+                cmd.Parameters.AddWithValue("name", client.client_name);
+                cmd.Parameters.AddWithValue("surname", client.client_surname);
+                cmd.Parameters.AddWithValue("patronymic", client.client_patronymic ?? (object)DBNull.Value);
+                cmd.Parameters.AddWithValue("email", client.email ?? (object)DBNull.Value);
+                cmd.Parameters.AddWithValue("phone", client.phone_number ?? (object)DBNull.Value);
+                cmd.Parameters.AddWithValue("paymentInfo", client.payment_info ?? (object)DBNull.Value);
+
+                // ExecuteScalarAsync замість ExecuteNonQueryAsync
+                await cmd.ExecuteScalarAsync();
+
+                _logger.LogInformation("Профіль клієнта {ClientId} успішно оновлено", client.client_id);
+                return (true, string.Empty);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при оновленні профілю клієнта {ClientId}", client.client_id);
+                return (false, "Помилка при оновленні профілю");
+            }
+        }
+        public async Task<List<Client>> SearchClientsAsync(string query)
+        {
+            var clients = new List<Client>();
+            try
+            {
+                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
+                await conn.OpenAsync();
+
+                using var cmd = new NpgsqlCommand("SELECT * FROM search_clients(@query)", conn);
+                cmd.Parameters.AddWithValue("query", query);
+
+                using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    clients.Add(new Client
+                    {
+                        client_id = reader.GetInt32(reader.GetOrdinal("client_id")),
+                        client_name = reader.GetString(reader.GetOrdinal("client_name")),
+                        client_surname = reader.GetString(reader.GetOrdinal("client_surname")),
+                        client_patronymic = reader.GetString(reader.GetOrdinal("client_patronymic")),
+                        login = reader.GetString(reader.GetOrdinal("login")),
+                        email = reader.IsDBNull(reader.GetOrdinal("email")) ? null : reader.GetString(reader.GetOrdinal("email")),
+                        phone_number = reader.IsDBNull(reader.GetOrdinal("phone_number")) ? null : reader.GetString(reader.GetOrdinal("phone_number"))
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при пошуку клієнтів за запитом {Query}", query);
+            }
+
+            return clients;
         }
     }
 }

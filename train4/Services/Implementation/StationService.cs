@@ -1,5 +1,5 @@
 ﻿using Npgsql;
-using train2.Models;
+using train4.Models;
 using train4.Services.Base;
 
 namespace train4.Services.Implementation
@@ -12,6 +12,7 @@ namespace train4.Services.Implementation
             ILogger<StationService> logger)
             : base(configuration, httpContextAccessor, logger) { }
 
+        // ─── ОТРИМАННЯ СТАНЦІЙ ────────────────────────────────────────────────────
 
         public async Task<List<Stations>> GetAllStationsAsync()
         {
@@ -21,7 +22,8 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                using var cmd = new NpgsqlCommand("SELECT station_id, station_name FROM stations_view", conn);
+                using var cmd = new NpgsqlCommand(
+                    "SELECT station_id, station_name FROM stations_view", conn);
                 using var reader = await cmd.ExecuteReaderAsync();
 
                 while (await reader.ReadAsync())
@@ -35,10 +37,12 @@ namespace train4.Services.Implementation
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка отримання списку станцій через VIEW");
+                _logger.LogError(ex, "Помилка при отриманні списку станцій");
             }
             return stations;
         }
+
+        // ─── CRUD СТАНЦІЙ ─────────────────────────────────────────────────────────
 
         public async Task<string> AddStationAsync(string name)
         {
@@ -53,7 +57,7 @@ namespace train4.Services.Implementation
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка додавання станції");
+                _logger.LogError(ex, "Помилка при додаванні станції");
                 return "Помилка при додаванні станції";
             }
         }
@@ -71,7 +75,7 @@ namespace train4.Services.Implementation
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка видалення станції");
+                _logger.LogError(ex, "Помилка при видаленні станції {StationId}", id);
                 return "Помилка при видаленні станції";
             }
         }
@@ -90,7 +94,8 @@ namespace train4.Services.Implementation
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Помилка оновлення назви станції ID {id}");
+                // Структуроване логування замість інтерполяції $"..."
+                _logger.LogError(ex, "Помилка при оновленні назви станції {StationId}", id);
                 return "Помилка при оновленні станції";
             }
         }
@@ -102,16 +107,24 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                string query = "SELECT station_id FROM station_ids_view WHERE station_name = @station_name";
-                using var cmd = new NpgsqlCommand(query, conn);
+                using var cmd = new NpgsqlCommand(
+                    "SELECT station_id FROM station_ids_view WHERE station_name = @station_name",
+                    conn);
                 cmd.Parameters.AddWithValue("station_name", stationName);
 
                 var result = await cmd.ExecuteScalarAsync();
-                return result as int?;
+
+                // result as int? не працює для boxed int — ExecuteScalarAsync повертає object
+                // Правильний спосіб: Convert.ToInt32 з перевіркою на null/DBNull
+                if (result != null && result != DBNull.Value)
+                    return Convert.ToInt32(result);
+
+                return null;
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Помилка при отриманні ID станції: {stationName}");
+                // Структуроване логування замість інтерполяції $"..."
+                _logger.LogError(ex, "Помилка при отриманні ID станції {StationName}", stationName);
                 return null;
             }
         }

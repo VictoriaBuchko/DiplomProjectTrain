@@ -1,7 +1,7 @@
 ﻿using System.ComponentModel.DataAnnotations.Schema;
 using System.ComponentModel.DataAnnotations;
 
-namespace train2.Models
+namespace train4.Models
 {
     public class TrainCarriageTypes
     {

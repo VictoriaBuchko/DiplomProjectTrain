@@ -2,7 +2,7 @@
 using System.ComponentModel.DataAnnotations;
 using System.Transactions;
 
-namespace train2.Models
+namespace train4.Models
 {
     public class Ticket
     {

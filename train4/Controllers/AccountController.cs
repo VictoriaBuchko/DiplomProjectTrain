@@ -1,109 +1,96 @@
 ﻿using Microsoft.AspNetCore.Mvc;
-using train2.Models;
+using train4.Models;
+using train4.Services.Implementation;
 using train4.Services.Interfaces;
 
-namespace train2.Controllers
+namespace train4.Controllers
 {
-    public class AccountController : Controller
+    public class AccountController : BaseController   // ← BaseController для доступу до IsLoggedIn()
     {
         private readonly ILogger<AccountController> _logger;
         private readonly IAuthenticationService _authenticationService;
         private readonly ITicketService _ticketService;
+        private readonly LoginProtectionService _loginProtection; // ← захист від brute force
 
         public AccountController(
             ILogger<AccountController> logger,
             IAuthenticationService authenticationService,
-            ITicketService ticketService)
+            ITicketService ticketService,
+            LoginProtectionService loginProtection) // ← додано
         {
             _logger = logger;
             _authenticationService = authenticationService;
             _ticketService = ticketService;
+            _loginProtection = loginProtection; // ← додано
         }
 
+        // ─── LOGIN ────────────────────────────────────────────────────────────────
+
+        [HttpGet]
         public IActionResult Login()
         {
-            // Перевіряємо, чи користувач уже авторизований
-            if (!string.IsNullOrEmpty(HttpContext.Session.GetString("db_user")))
-            {
+            if (IsLoggedIn())
                 return RedirectToAction("Index", "Home");
-            }
+
             return View();
         }
 
-        //[HttpPost]
-        //public async Task<IActionResult> Login(string login, string password, string email)
-        //{
-        //    if (string.IsNullOrEmpty(login) || string.IsNullOrEmpty(password))
-        //    {
-        //        ModelState.AddModelError("", "Логін та пароль обов'язкові");
-        //        return View();
-        //    }
-        //    try
-        //    {
-        //        // Используем AuthenticationService
-        //        var result = await _authenticationService.ConnectAsync(login, password, email);
-        //        if (result.Success)
-        //        {
-        //            // Отримуємо інформацію про клієнта
-        //            var client = await _authenticationService.GetClientByLoginAsync(login);
-        //            if (client != null)
-        //            {
-        //                HttpContext.Session.SetString("client_name", client.client_name);
-        //                HttpContext.Session.SetString("client_surname", client.client_surname);
-        //                HttpContext.Session.SetInt32("client_id", client.client_id);
-        //            }
-        //            // Отримуємо поточну роль користувача
-        //            var userInfo = await _authenticationService.GetCurrentUserInfoAsync();
-        //            HttpContext.Session.SetString("user_role", userInfo.Role);
-        //            // Якщо авторизація успішна, перенаправляємо на головну сторінку
-        //            TempData["SuccessMessage"] = "Авторизація успішна!";
-        //            return RedirectToAction("Index", "Home");
-        //        }
-        //        else
-        //        {
-        //            // Якщо виникла помилка, показуємо повідомлення
-        //            ModelState.AddModelError("", result.ErrorMessage ?? "Помилка авторизації");
-        //            return View();
-        //        }
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Помилка при авторизації");
-        //        ModelState.AddModelError("", "Сталася неочікувана помилка при авторизації");
-        //        return View();
-        //    }
-        //}
         [HttpPost]
         public async Task<IActionResult> Login(string login, string password, string email)
         {
-            // Сохраняем введенные данные для повторного отображения (кроме пароля)
             ViewBag.Login = login;
             ViewBag.Email = email;
 
-            if (string.IsNullOrWhiteSpace(login) || string.IsNullOrWhiteSpace(password) || string.IsNullOrWhiteSpace(email))
+            // Отримуємо IP-адресу клієнта
+            var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+            // ─── ЗАХИСТ ВІД BRUTE FORCE ───────────────────────────────────────────
+            // Перевіряємо чи не заблокована ця IP-адреса
+            if (!_loginProtection.IsAllowed(ipAddress))
             {
-                TempData["ErrorMessage"] = "Будь ласка, заповніть всі поля";
+                var remaining = _loginProtection.GetRemainingBlockMinutes(ipAddress);
+                TempData["ErrorMessage"] =
+                    $"Забагато невдалих спроб входу. Спробуйте через {remaining} хв.";
                 return View();
             }
 
+            // Збираємо всі помилки валідації перед поверненням View
+            if (string.IsNullOrWhiteSpace(login))
+                ModelState.AddModelError("login", "Логін обов'язковий");
+
+            if (string.IsNullOrWhiteSpace(password))
+                ModelState.AddModelError("password", "Пароль обов'язковий");
+
+            if (string.IsNullOrWhiteSpace(email))
+                ModelState.AddModelError("email", "Email обов'язковий");
+
+            if (!ModelState.IsValid)
+                return View();
+
             try
             {
-                // Проверяем корректность логина и email
+                // Перевірка пари логін + email перед спробою підключення до PostgreSQL
                 var isValidUser = await _authenticationService.ValidateUserCredentialsAsync(login, email);
                 if (!isValidUser)
                 {
-                    TempData["ErrorMessage"] = "Користувача з таким логіном і email не знайдено";
+                    // ─── Реєструємо невдалу спробу ────────────────────────────────
+                    _loginProtection.RegisterFailedAttempt(ipAddress);
+                    var attemptsLeft = 5 - _loginProtection.GetFailedAttempts(ipAddress);
+
+                    TempData["ErrorMessage"] = attemptsLeft > 0
+                        ? $"Користувача з таким логіном і email не знайдено. Залишилось спроб: {attemptsLeft}"
+                        : "Забагато невдалих спроб. Спробуйте через 15 хв.";
                     return View();
                 }
 
-                // Пытаемся подключиться
                 var result = await _authenticationService.ConnectAsync(login, password, email);
 
                 if (result.Success)
                 {
-                    // ДОБАВЛЯЕМ ОБРАТНО КОД ПОЛУЧЕНИЯ РОЛИ И ИНФОРМАЦИИ О КЛИЕНТЕ
+                    // ─── Успішний вхід — скидаємо лічильник ──────────────────────
+                    _loginProtection.RegisterSuccessfulLogin(ipAddress);
 
-                    // Отримуємо інформацію про клієнта
+                    // Зберігаємо дані клієнта в сесію
                     var client = await _authenticationService.GetClientByLoginAsync(login);
                     if (client != null)
                     {
@@ -112,36 +99,45 @@ namespace train2.Controllers
                         HttpContext.Session.SetInt32("client_id", client.client_id);
                     }
 
-                    // Отримуємо поточну роль користувача
+                    // Отримуємо та зберігаємо роль PostgreSQL-користувача
                     var userInfo = await _authenticationService.GetCurrentUserInfoAsync();
                     HttpContext.Session.SetString("user_role", userInfo.Role);
 
-                    // Логируем успешный вход
-                    _logger.LogInformation("Успішний вхід користувача {Login} з роллю {Role}", login, userInfo.Role);
+                    _logger.LogInformation(
+                        "Успішний вхід користувача {Login} з роллю {Role} з IP {IP}",
+                        login, userInfo.Role, ipAddress);
 
                     TempData["SuccessMessage"] = "Авторизація успішна!";
                     return RedirectToAction("Index", "Home");
                 }
+
+                // ─── Невірний пароль — реєструємо спробу ─────────────────────────
+                _loginProtection.RegisterFailedAttempt(ipAddress);
+                var remainingAttempts = 5 - _loginProtection.GetFailedAttempts(ipAddress);
+
+                // Визначаємо тип помилки PostgreSQL для зрозумілого повідомлення
+                if (result.ErrorMessage.Contains("28P01") ||
+                    result.ErrorMessage.Contains("authentication failed") ||
+                    result.ErrorMessage.Contains("password"))
+                {
+                    TempData["ErrorMessage"] = remainingAttempts > 0
+                        ? $"Неправильний пароль. Залишилось спроб: {remainingAttempts}"
+                        : "Забагато невдалих спроб. Спробуйте через 15 хв.";
+                }
+                else if (result.ErrorMessage.Contains("does not exist"))
+                {
+                    TempData["ErrorMessage"] = "Користувача не знайдено в системі";
+                }
                 else
                 {
-                    // Определяем тип ошибки и показываем понятное сообщение
-                    if (result.ErrorMessage.Contains("authentication failed") ||
-                        result.ErrorMessage.Contains("password") ||
-                        result.ErrorMessage.Contains("28P01"))
-                    {
-                        TempData["ErrorMessage"] = "Неправильний логін чи пароль";
-                    }
-                    else if (result.ErrorMessage.Contains("database") && result.ErrorMessage.Contains("does not exist"))
-                    {
-                        TempData["ErrorMessage"] = "Користувача не знайдено в системі";
-                    }
-                    else
-                    {
-                        TempData["ErrorMessage"] = "Помилка входу в систему. Перевірте дані та спробуйте ще раз";
-                    }
-
-                    return View();
+                    TempData["ErrorMessage"] = "Помилка входу. Перевірте дані та спробуйте ще раз";
                 }
+
+                _logger.LogWarning(
+                    "Невдала спроба входу для {Login} з IP {IP}. Залишилось спроб: {Count}",
+                    login, ipAddress, remainingAttempts);
+
+                return View();
             }
             catch (Exception ex)
             {
@@ -151,48 +147,61 @@ namespace train2.Controllers
             }
         }
 
+        // ─── LOGOUT ───────────────────────────────────────────────────────────────
+
         public async Task<IActionResult> Logout()
         {
             await _authenticationService.LogoutAsync();
             return RedirectToAction("Index", "Home");
         }
 
-        //[HttpGet]
-        //public async Task<IActionResult> Profile()
-        //{
-        //    // Перевіряємо, чи користувач авторизований
-        //    var clientId = HttpContext.Session.GetInt32("client_id");
-        //    var login = HttpContext.Session.GetString("db_user");
+        // ─── REGISTER ─────────────────────────────────────────────────────────────
 
-        //    if (clientId == null || string.IsNullOrEmpty(login))
-        //    {
-        //        return RedirectToAction("Login");
-        //    }
-        //    try
-        //    {
-        //        // Отримуємо інформацію про клієнта через AuthenticationService
-        //        var client = await _authenticationService.GetClientByLoginAsync(login);
-        //        if (client == null)
-        //        {
-        //            return RedirectToAction("Login");
-        //        }
+        [HttpGet]
+        public IActionResult Register()
+        {
+            if (IsLoggedIn())
+                return RedirectToAction("Index", "Home");
 
-        //        // Отримуємо активні та історичні квитки через TicketService
-        //        var activeTickets = await _ticketService.GetActiveTicketsAsync(clientId.Value);
-        //        var historicalTickets = await _ticketService.GetHistoricalTicketsAsync(clientId.Value);
+            return View();
+        }
 
-        //        // Передаємо дані у ViewBag для використання у представленні
-        //        ViewBag.ActiveTickets = activeTickets;
-        //        ViewBag.HistoricalTickets = historicalTickets;
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> Register(Client client, string password, string confirmPassword)
+        {
+            // Збираємо всі помилки валідації, потім одна перевірка
+            if (password != confirmPassword)
+                ModelState.AddModelError("", "Паролі не співпадають");
 
-        //        return View(client);
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Помилка при завантаженні профілю користувача");
-        //        return View("Error");
-        //    }
-        //}
+            if (string.IsNullOrWhiteSpace(client.payment_info))
+                ModelState.AddModelError(nameof(client.payment_info), "Платіжна інформація обов'язкова для заповнення");
+
+            if (!ModelState.IsValid)
+                return View(client);
+
+            try
+            {
+                var result = await _authenticationService.CreateClientAsync(client, password);
+
+                if (result.Success)
+                {
+                    TempData["SuccessMessage"] = "Реєстрація успішно завершена! Можете увійти в систему.";
+                    return RedirectToAction("Login");
+                }
+
+                ModelState.AddModelError("", result.ErrorMessage);
+                return View(client);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при реєстрації");
+                ModelState.AddModelError("", "Сталася неочікувана помилка при реєстрації");
+                return View(client);
+            }
+        }
+
+        // ─── PROFILE ──────────────────────────────────────────────────────────────
 
         [HttpGet]
         public async Task<IActionResult> Profile()
@@ -201,24 +210,14 @@ namespace train2.Controllers
             var login = HttpContext.Session.GetString("db_user");
 
             if (clientId == null || string.IsNullOrEmpty(login))
-            {
                 return RedirectToAction("Login");
-            }
 
             try
             {
-                // Получаем данные клиента
                 var client = await _authenticationService.GetClientByLoginAsync(login);
                 if (client == null)
-                {
                     return RedirectToAction("Login");
-                }
 
-                // Логируем данные для отладки
-                _logger.LogInformation("Client data: Name={Name}, Surname={Surname}, Patronymic={Patronymic}, Phone={Phone}, Email={Email}, PaymentInfo={PaymentInfo}",
-                    client.client_name, client.client_surname, client.client_patronymic, client.phone_number, client.email, client.payment_info);
-
-                // Получаем квитки
                 var activeTickets = await _ticketService.GetActiveTicketsAsync(clientId.Value);
                 var historicalTickets = await _ticketService.GetHistoricalTicketsAsync(clientId.Value);
 
@@ -233,46 +232,17 @@ namespace train2.Controllers
                 return View("Error");
             }
         }
-        //[HttpPost]
-        //public async Task<IActionResult> UpdateProfile(Client model)
-        //{
-        //    try
-        //    {
-        //        // Используем AuthenticationService для обновления профиля
-        //        var result = await _authenticationService.UpdateClientAsync(model);
 
-        //        if (result.Success)
-        //        {
-        //            TempData["SuccessMessage"] = "Дані успішно оновлено!";
-        //        }
-        //        else
-        //        {
-        //            TempData["ErrorMessage"] = result.ErrorMessage;
-        //        }
-
-        //        return RedirectToAction("Profile");
-        //    }
-        //    catch (Exception ex)
-        //    {
-        //        _logger.LogError(ex, "Помилка при оновленні профілю");
-        //        TempData["ErrorMessage"] = "Сталася неочікувана помилка при оновленні профілю";
-        //        return RedirectToAction("Profile");
-        //    }
-        //}
         [HttpPost]
         public async Task<IActionResult> UpdateProfile(Client model)
         {
+            var clientId = HttpContext.Session.GetInt32("client_id");
+            if (clientId == null)
+                return RedirectToAction("Login");
+
             try
             {
-                var clientId = HttpContext.Session.GetInt32("client_id");
-                if (clientId == null)
-                {
-                    return RedirectToAction("Login");
-                }
-
                 model.client_id = clientId.Value;
-
-                // Получаем кортеж, а не bool
                 var result = await _authenticationService.UpdateClientAsync(model);
 
                 if (result.Success)
@@ -283,7 +253,7 @@ namespace train2.Controllers
                 }
                 else
                 {
-                    TempData["ErrorMessage"] = result.ErrorMessage ?? "Помилка при оновленні профілю або клієнта не знайдено";
+                    TempData["ErrorMessage"] = result.ErrorMessage ?? "Помилка при оновленні профілю";
                 }
 
                 return RedirectToAction("Profile");
@@ -296,63 +266,26 @@ namespace train2.Controllers
             }
         }
 
-        [HttpGet]
-        public IActionResult Register()
-        {
-            // Перевіряємо, чи користувач уже авторизований
-            if (!string.IsNullOrEmpty(HttpContext.Session.GetString("db_user")))
-            {
-                return RedirectToAction("Index", "Home");
-            }
-            return View();
-        }
-
         [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> Register(Client client, string password, string confirmPassword)
+        public async Task<IActionResult> CancelTicket([FromBody] int ticketId)
         {
+            var clientId = HttpContext.Session.GetInt32("client_id");
+            if (clientId == null)
+                return Json(new { success = false, message = "Необхідно увійти в систему" });
+
             try
             {
-                // Перевірка паролів
-                if (password != confirmPassword)
-                {
-                    ModelState.AddModelError("", "Паролі не співпадають");
-                    return View(client);
-                }
-
-                // Перевірка обов'язковості платіжної інформації
-                if (string.IsNullOrWhiteSpace(client.payment_info))
-                {
-                    ModelState.AddModelError(nameof(client.payment_info), "Платіжна інформація обов'язкова для заповнення");
-                    return View(client);
-                }
-
-                if (!ModelState.IsValid)
-                {
-                    return View(client);
-                }
-
-                // Створення клієнта через AuthenticationService
-                var result = await _authenticationService.CreateClientAsync(client, password);
-
-                if (result.Success)
-                {
-                    TempData["SuccessMessage"] = "Реєстрація успішно завершена! Можете увійти в систему.";
-                    return RedirectToAction("Login");
-                }
-                else
-                {
-                    ModelState.AddModelError("", result.ErrorMessage);
-                    return View(client);
-                }
+                var result = await _ticketService.CancelTicketAsync(ticketId);
+                return Json(result);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка при реєстрації");
-                ModelState.AddModelError("", "Сталася неочікувана помилка при реєстрації");
-                return View(client);
+                _logger.LogError(ex, "Помилка при скасуванні квитка {TicketId}", ticketId);
+                return Json(new { success = false, message = "Помилка сервера" });
             }
         }
+
+        // ─── ACCESS DENIED ────────────────────────────────────────────────────────
 
         public IActionResult AccessDenied()
         {

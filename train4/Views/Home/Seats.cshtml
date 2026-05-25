@@ -1,327 +1,294 @@
-﻿@model List<train2.Models.Seat>
-
+﻿@model List<train4.Models.Seat>
 @{
     ViewData["Title"] = "Вибір місць";
 }
 
-<div class="container mt-4">
-    <h2>Потяг №@ViewBag.TrainNumber - @ViewBag.TravelDate</h2>
+@Html.AntiForgeryToken()
 
-    @if (ViewBag.NoSeatsMessage != null)
-    {
-        <div class="alert alert-warning">
-            @ViewBag.NoSeatsMessage
-            <br><a asp-action="Schedule" class="btn btn-secondary mt-2">Повернутися до розкладу</a>
-        </div>
-    }
-    else
-    {
-        <div class="legend mb-3">
-            <span class="badge bg-success me-2">■ Вільне</span>
-            <span class="badge bg-warning me-2">■ Заброньоване</span>
-            <span class="badge bg-danger me-2">■ Зайняте</span>
-            <span class="badge bg-primary">■ Вибране</span>
-        </div>
-
-        <div id="carriageTabs" class="mb-3"></div>
-        <div id="carriageContent"></div>
-    }
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h4 class="mb-0">
+        <i class="bi bi-train-front me-2"></i>
+        Потяг №@ViewBag.TrainNumber — @(ViewBag.TravelDateFormatted ?? ViewBag.TravelDate)
+    </h4>
+    <a asp-controller="Home" asp-action="Index" class="btn btn-outline-secondary btn-sm">
+        <i class="bi bi-arrow-left me-1"></i>Новий пошук
+    </a>
 </div>
 
-<div id="ticketModal" class="modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:999;">
-    <div style="background:white; width:400px; margin:10% auto; padding:20px; border-radius:10px; position:relative;">
-        <span style="position:absolute; right:10px; top:10px; cursor:pointer;" onclick="closeTicketModal()">&times;</span>
-        <h4>Деталі квитка</h4>
-        <p><strong>З:</strong> <span id="modalFrom">@ViewBag.FromStation</span></p>
-        <p><strong>До:</strong> <span id="modalTo">@ViewBag.ToStation</span></p>
-        <p><strong>Номер вагона:</strong> <span id="modalCarriage"></span></p>
-        <p><strong>Місце:</strong> <span id="modalSeat"></span></p>
-        <p><strong>Тривалість:</strong> <span id="modalDuration"></span></p>
-        <p><strong>Ціна:</strong> <span id="modalPrice"></span> грн</p>
-        <button class="btn btn-success" onclick="confirmBooking()">Купити</button>
+@if (ViewBag.NoSeatsMessage != null)
+{
+    <div class="alert alert-warning">
+        <i class="bi bi-exclamation-triangle me-2"></i>@ViewBag.NoSeatsMessage
+        <div class="mt-2">
+            <a asp-controller="Home" asp-action="Index" class="btn btn-secondary btn-sm">
+                Повернутися до пошуку
+            </a>
+        </div>
+    </div>
+}
+else
+{
+    <div class="mb-3">
+        <span class="badge bg-success me-2 p-2">■ Вільне</span>
+        <span class="badge bg-warning text-dark me-2 p-2">■ Заброньоване</span>
+        <span class="badge bg-danger me-2 p-2">■ Зайняте</span>
+        <span class="badge bg-primary p-2">■ Вибране</span>
+    </div>
+
+    <div id="carriageTabs" class="mb-3 d-flex flex-wrap gap-2"></div>
+    <div id="carriageContent"></div>
+}
+
+<!-- Модальне вікно деталей квитка -->
+<div id="ticketModal" class="modal fade" tabindex="-1">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content">
+            <div class="modal-header bg-primary text-white">
+                <h5 class="modal-title">
+                    <i class="bi bi-ticket-perforated me-2"></i>Деталі квитка
+                </h5>
+                <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <table class="table table-borderless mb-0">
+                    <tr>
+                        <td class="fw-semibold">Звідки:</td>
+                        <td id="modalFrom"></td>
+                    </tr>
+                    <tr>
+                        <td class="fw-semibold">Куди:</td>
+                        <td id="modalTo"></td>
+                    </tr>
+                    <tr>
+                        <td class="fw-semibold">Час:</td>
+                        <td id="modalDuration"></td>
+                    </tr>
+                    <tr>
+                        <td class="fw-semibold">Вагон / Місце:</td>
+                        <td><span id="modalCarriage"></span> / <span id="modalSeat"></span></td>
+                    </tr>
+                    <tr>
+                        <td class="fw-semibold">Ціна:</td>
+                        <td class="text-success fw-bold"><span id="modalPrice"></span> грн</td>
+                    </tr>
+                </table>
+                <div class="alert alert-info mt-3 mb-0">
+                    <i class="bi bi-info-circle me-1"></i>
+                    Для оплати квитка зверніться до бухгалтера або каси.
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Скасувати</button>
+                <button type="button" class="btn btn-success" id="confirmBookingBtn">
+                    <i class="bi bi-check-circle me-1"></i>Забронювати
+                </button>
+            </div>
+        </div>
     </div>
 </div>
 
-@Html.AntiForgeryToken()
-
 <style>
     .seat {
-        width: 40px; height: 40px; border: 2px solid #ddd; border-radius: 5px;
-        display: inline-flex; align-items: center; justify-content: center;
-        margin: 2px; cursor: pointer; font-weight: bold; transition: all 0.3s;
+        width: 40px;
+        height: 40px;
+        border: 2px solid #ddd;
+        border-radius: 5px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        margin: 2px;
+        cursor: pointer;
+        font-weight: bold;
+        font-size: 0.8rem;
+        transition: all 0.2s;
     }
-    .available { background: #d4edda; border-color: #28a745; }
-    .reserved { background: #fff3cd; border-color: #ffc107; cursor: not-allowed; }
-    .occupied { background: #f8d7da; border-color: #dc3545; cursor: not-allowed; }
-    .selected { background: #cce7ff; border-color: #007bff; transform: scale(1.1); }
-    .seat:hover.available { background: #c3e6cb; }
+
+    .available {
+        background: #d4edda;
+        border-color: #28a745;
+    }
+
+    .reserved {
+        background: #fff3cd;
+        border-color: #ffc107;
+        cursor: not-allowed;
+    }
+
+    .occupied {
+        background: #f8d7da;
+        border-color: #dc3545;
+        cursor: not-allowed;
+    }
+
+    .selected {
+        background: #cce7ff;
+        border-color: #007bff;
+        transform: scale(1.1);
+    }
+
+    .seat:hover.available {
+        background: #b8dfc4;
+    }
 </style>
 
 <script>
-    const data = @Html.Raw(Json.Serialize(ViewBag.SeatsData ?? new List<object>()));
-    let selectedSeat = null;
+    document.addEventListener('DOMContentLoaded', function () {
+        const seatsData = @Html.Raw(Json.Serialize(ViewBag.SeatsData ?? new List<object>()));
+        const trainId = @ViewBag.TrainId;
+        const travelDate = '@ViewBag.TravelDateISO';
+        const fromStationId = @ViewBag.FromStationId;
+        const toStationId = @ViewBag.ToStationId;
 
-    // ИСПРАВЛЕНИЕ: Получаем данные из ViewBag с проверками
-    const trainId = @ViewBag.TrainId;
-    const travelDate = '@ViewBag.TravelDate'; // Формат yyyy-MM-dd
-    const fromStationId = @ViewBag.FromStationId;
-    const toStationId = @ViewBag.ToStationId;
+        let selectedSeat = null;
+        const ticketModal = new bootstrap.Modal(document.getElementById('ticketModal'));
 
-    // ИСПРАВЛЕНИЕ: Добавляем отладку
-    console.log('=== DEBUG: Параметры страницы ===');
-    console.log('trainId:', trainId);
-    console.log('travelDate:', travelDate);
-    console.log('fromStationId:', fromStationId);
-    console.log('toStationId:', toStationId);
-    console.log('================================');
+        // Групуємо місця по вагонах
+        const carriages = {};
+        seatsData.forEach(seat => {
+            const num = seat.carriage_number;
+            if (!carriages[num])
+                carriages[num] = { number: num, type: seat.carriage_type, seats: [] };
+            carriages[num].seats.push(seat);
+        });
 
-    const carriages = {};
-    data.forEach(seat => {
-        const num = seat.carriage_number;
-        if (!carriages[num]) carriages[num] = { number: num, type: seat.carriage_type, seats: [] };
-        carriages[num].seats.push(seat);
-    });
+        function renderTabs() {
+            const container = document.getElementById('carriageTabs');
+            Object.keys(carriages).sort((a, b) => a - b).forEach(num => {
+                const btn = document.createElement('button');
+                btn.className = 'btn btn-outline-primary';
+                btn.textContent = `Вагон ${num} (${carriages[num].type})`;
+                btn.addEventListener('click', () => showCarriage(parseInt(num), btn));
+                container.appendChild(btn);
+            });
+        }
 
-    function renderTabs() {
-        const tabs = Object.keys(carriages).sort((a, b) => a - b).map(num =>
-            `<button class="btn btn-outline-primary me-2" onclick="showCarriage(${num})">
-                    Вагон ${num} (${carriages[num].type})
-                </button>`
-        ).join('');
-        document.getElementById('carriageTabs').innerHTML = tabs;
-    }
+        function showCarriage(num, activeBtn) {
+            const c = carriages[num];
+            const available = c.seats.filter(s => s.status === 'available').length;
 
-    function showCarriage(num) {
-        const c = carriages[num];
-        const available = c.seats.filter(s => s.status === 'available').length;
+            document.querySelectorAll('#carriageTabs button').forEach(b => {
+                b.classList.remove('btn-primary');
+                b.classList.add('btn-outline-primary');
+            });
+            activeBtn?.classList.remove('btn-outline-primary');
+            activeBtn?.classList.add('btn-primary');
 
-        document.getElementById('carriageContent').innerHTML = `
-                <div class="border rounded p-3">
-                    <h4>${c.type} - Вагон №${c.number}</h4>
-                    <p>Вільних: ${available} з ${c.seats.length}</p>
-                    <div class="seats-container">
-                        ${c.seats.map(seat =>
-            `<div class="seat ${seat.status}"
-                                  data-id="${seat.seat_id}"
-                                  data-number="${seat.seat_number}"
-                                  data-carriage="${seat.carriage_number}"
-                                  onclick="selectSeat(this)">${seat.seat_number}</div>`
-        ).join('')}
+            document.getElementById('carriageContent').innerHTML = `
+                <div class="card shadow-sm">
+                    <div class="card-header">
+                        <strong>${c.type} — Вагон №${c.number}</strong>
+                        <span class="text-muted ms-3">Вільних місць: ${available} з ${c.seats.length}</span>
+                    </div>
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap">
+                            ${c.seats.map(seat => `
+                                <div class="seat ${seat.status}"
+                                     data-id="${seat.seat_id}"
+                                     data-number="${seat.seat_number}"
+                                     data-carriage="${seat.carriage_number}"
+                                     title="Місце ${seat.seat_number} — ${seat.status === 'available' ? 'Вільне' : seat.status === 'reserved' ? 'Заброньоване' : 'Зайняте'}">
+                                    ${seat.seat_number}
+                                </div>`
+                            ).join('')}
+                        </div>
                     </div>
                 </div>`;
 
-        document.querySelectorAll('#carriageTabs button').forEach(b => b.classList.remove('btn-primary'));
-        document.querySelectorAll('#carriageTabs button').forEach(b => b.classList.add('btn-outline-primary'));
-        event?.target?.classList?.remove('btn-outline-primary');
-        event?.target?.classList?.add('btn-primary');
-    }
-
-    async function selectSeat(el) {
-        if (!el.classList.contains('available')) return;
-
-        document.querySelectorAll('.seat.selected').forEach(s => s.classList.remove('selected'));
-        el.classList.add('selected');
-
-        selectedSeat = {
-            id: el.dataset.id,
-            number: el.dataset.number,
-            carriage: el.dataset.carriage
-        };
-
-        // ИСПРАВЛЕНИЕ: Проверяем все параметры перед отправкой запроса
-        if (!trainId || !travelDate || !selectedSeat.id || !fromStationId || !toStationId) {
-            console.error('Не все параметры определены:', {
-                trainId, travelDate, seatId: selectedSeat.id, fromStationId, toStationId
+            // Додаємо обробники кліку на місця
+            document.querySelectorAll('.seat.available').forEach(el => {
+                el.addEventListener('click', () => selectSeat(el));
             });
-            alert("Ошибка: не все параметры определены для получения информации о билете.");
-            return;
         }
 
-        console.log('=== DEBUG: Запрос GetTicketDetails ===');
-        console.log('Параметры запроса:', {
-            trainId, travelDate, seatId: selectedSeat.id, fromStationId, toStationId
+        async function selectSeat(el) {
+            document.querySelectorAll('.seat.selected').forEach(s => s.classList.remove('selected'));
+            el.classList.add('selected');
+
+            selectedSeat = {
+                id: el.dataset.id,
+                number: el.dataset.number,
+                carriage: el.dataset.carriage
+            };
+
+            try {
+                const url = `/Home/GetTicketDetails?trainId=${trainId}&travelDate=${encodeURIComponent(travelDate)}&seatId=${selectedSeat.id}&fromStationId=${fromStationId}&toStationId=${toStationId}`;
+                const response = await fetch(url);
+                const data = await response.json();
+
+                if (data.error) {
+                    showToast('danger', data.error);
+                    return;
+                }
+
+                document.getElementById('modalFrom').textContent = data.from_station_name;
+                document.getElementById('modalTo').textContent = data.to_station_name;
+                document.getElementById('modalCarriage').textContent = data.carriage_number;
+                document.getElementById('modalSeat').textContent = data.seat_number;
+                document.getElementById('modalDuration').textContent =
+                    `${data.departure_time} — ${data.arrival_time}`;
+                document.getElementById('modalPrice').textContent = data.total_price;
+
+                ticketModal.show();
+            } catch (err) {
+                showToast('danger', 'Помилка при отриманні інформації про квиток');
+            }
+        }
+
+        document.getElementById('confirmBookingBtn').addEventListener('click', async function () {
+            if (!selectedSeat) return;
+
+            this.disabled = true;
+            this.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Обробка...';
+
+            try {
+                const token = document.querySelector('[name="__RequestVerificationToken"]').value;
+                const response = await fetch('/Home/BookSeatConfirmed', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'RequestVerificationToken': token
+                    },
+                    body: new URLSearchParams({
+                        seatId: selectedSeat.id,
+                        trainId, travelDate, fromStationId, toStationId
+                    })
+                });
+
+                const result = await response.json();
+                ticketModal.hide();
+
+                if (result.success) {
+                    showToast('success',
+                        `Квиток #${result.ticket_id} успішно заброньовано! Вартість: ${result.total_price} грн.`);
+                    setTimeout(() => location.reload(), 3000);
+                } else {
+                    showToast('danger', result.message || 'Помилка при бронюванні');
+                }
+            } catch (err) {
+                showToast('danger', 'Помилка сервера при бронюванні квитка');
+            } finally {
+                this.disabled = false;
+                this.innerHTML = '<i class="bi bi-check-circle me-1"></i>Забронювати';
+            }
         });
 
-        try {
-            // ИСПРАВЛЕНИЕ: Формируем URL с корректными параметрами
-            const url = `/Home/GetTicketDetails?trainId=${trainId}&travelDate=${encodeURIComponent(travelDate)}&seatId=${selectedSeat.id}&fromStationId=${fromStationId}&toStationId=${toStationId}`;
-            console.log('URL запроса:', url);
-
-            const response = await fetch(url);
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const data = await response.json();
-            console.log('Ответ сервера:', data);
-
-            // ИСПРАВЛЕНИЕ: Проверяем наличие ошибки в ответе
-            if (data.error) {
-                alert(`Ошибка: ${data.error}`);
-                return;
-            }
-
-            // ИСПРАВЛЕНИЕ: Проверяем наличие всех необходимых данных
-            if (!data.from_station_name || !data.to_station_name) {
-                alert("Ошибка: сервер вернул неполные данные о билете.");
-                return;
-            }
-
-            document.getElementById("modalFrom").textContent = data.from_station_name;
-            document.getElementById("modalTo").textContent = data.to_station_name;
-            document.getElementById("modalCarriage").textContent = data.carriage_number;
-            document.getElementById("modalSeat").textContent = data.seat_number;
-            document.getElementById("modalDuration").textContent = `${data.departure_time} — ${data.arrival_time}`;
-            document.getElementById("modalPrice").textContent = data.total_price;
-
-            document.getElementById("ticketModal").style.display = "block";
-        } catch (error) {
-            console.error('Ошибка при получении информации о билете:', error);
-            alert("Помилка при отриманні інформації про квиток: " + error.message);
-        }
-    }
-
-    function closeTicketModal() {
-        document.getElementById("ticketModal").style.display = "none";
-    }
-
-    async function confirmBooking() {
-        if (!selectedSeat) return;
-
-        const confirmed = confirm("Вы действительно хотите забронировать этот билет?");
-        if (!confirmed) return;
-
-        // ИСПРАВЛЕНИЕ: Проверяем все параметры перед бронированием
-        if (!trainId || !travelDate || !selectedSeat.id || !fromStationId || !toStationId) {
-            alert("Ошибка: не все параметры определены для бронирования.");
-            return;
+        function showToast(type, message) {
+            const toast = document.createElement('div');
+            toast.className = `alert alert-${type} alert-dismissible fade show position-fixed bottom-0 end-0 m-3`;
+            toast.style.zIndex = '9999';
+            toast.innerHTML = `
+                <i class="bi bi-${type === 'success' ? 'check-circle' : 'exclamation-triangle'} me-2"></i>
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>`;
+            document.body.appendChild(toast);
+            setTimeout(() => toast.remove(), 5000);
         }
 
-        console.log('=== DEBUG: Бронирование билета ===');
-        console.log('Параметры бронирования:', {
-            seatId: selectedSeat.id,
-            trainId: trainId,
-            travelDate: travelDate,
-            fromStationId: fromStationId,
-            toStationId: toStationId
-        });
-
-        try {
-            const response = await fetch('/Home/BookSeatConfirmed', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/x-www-form-urlencoded',
-                    'RequestVerificationToken': document.querySelector('[name="__RequestVerificationToken"]').value
-                },
-                body: new URLSearchParams({
-                    seatId: selectedSeat.id,
-                    trainId: trainId,
-                    travelDate: travelDate, // ИСПРАВЛЕНИЕ: Используем переменную, а не ViewBag
-                    fromStationId: fromStationId,
-                    toStationId: toStationId
-                })
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP error! status: ${response.status}`);
-            }
-
-            const result = await response.json();
-            console.log('Результат бронирования:', result);
-
-            if (result.success) {
-                showSuccessModal(result);
-                closeTicketModal();
-                setTimeout(() => {
-                    location.reload();
-                }, 3000);
-            } else {
-                showErrorModal(result.message);
-            }
-        } catch (error) {
-            console.error('Ошибка при бронировании:', error);
-            showErrorModal('Ошибка при бронировании билета: ' + error.message);
+        // Ініціалізація
+        if (Object.keys(carriages).length > 0) {
+            renderTabs();
+            const firstBtn = document.querySelector('#carriageTabs button');
+            showCarriage(parseInt(Object.keys(carriages).sort()[0]), firstBtn);
         }
-    }
-
-    // Функция для показа успешного бронирования
-    function showSuccessModal(result) {
-        const modal = document.createElement('div');
-        modal.innerHTML = `
-                <div style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 9999; display: flex; justify-content: center; align-items: center;">
-                    <div style="background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); max-width: 500px; text-align: center; animation: modalSlideIn 0.3s ease-out;">
-                        <div style="color: #28a745; font-size: 48px; margin-bottom: 20px;">
-                            ✅
-                        </div>
-                            <h3 style="color: #28a745; margin-bottom: 20px;">Квиток успішно заброньовано!</h3>
-
-                        <div style="background: #f8f9fa; padding: 20px; border-radius: 10px; margin: 20px 0; text-align: left;">
-                            <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-                                <span style="font-weight: 600;">Номер білету:</span>
-                                <span style="color: #007bff; font-weight: 700;">#${result.ticket_id}</span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-                                <span style="font-weight: 600;">Вартість:</span>
-                                <span style="color: #28a745; font-weight: 700; font-size: 18px;">${result.total_price} грн</span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between; margin-bottom: 10px;">
-                                <span style="font-weight: 600;">Місце:</span>
-                                <span>${selectedSeat.number} (вагон ${selectedSeat.carriage})</span>
-                            </div>
-                            <div style="display: flex; justify-content: space-between;">
-                                <span style="font-weight: 600;">Дата поїздки:</span>
-                                <span>${travelDate}</span>
-                            </div>
-                        </div>
-
-                        <div style="background: #fff3cd; border: 1px solid #ffeaa7; padding: 15px; border-radius: 8px; margin: 20px 0;">
-                            <p style="margin: 0; color: #856404;">
-                                    <strong>💡 Важливо:</strong> Для оплати квитка зверніться до бухгалтера.
-                            </p>
-                        </div>
-
-                        <button onclick="this.parentElement.parentElement.remove()"
-                                style="background: #007bff; color: white; border: none; padding: 12px 30px; border-radius: 8px; font-size: 16px; cursor: pointer; margin-top: 10px;">
-                            Зрозуміло
-                        </button>
-
-                        <p style="color: #6c757d; font-size: 14px; margin-top: 15px;">
-                            Вікно закриється через декілька секунд...
-                            Інформацію про квиток можна знайти в особистому кабінеті
-                        </p>
-                    </div>
-                </div>
-            `;
-
-        document.body.appendChild(modal);
-    }
-
-    // Функция для показа ошибки
-    function showErrorModal(message) {
-        const modal = document.createElement('div');
-        modal.innerHTML = `
-                <div style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.7); z-index: 9999; display: flex; justify-content: center; align-items: center;">
-                    <div style="background: white; padding: 30px; border-radius: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.3); max-width: 400px; text-align: center;">
-                        <div style="color: #dc3545; font-size: 48px; margin-bottom: 20px;">
-                            ❌
-                        </div>
-                        <h3 style="color: #dc3545; margin-bottom: 20px;">Ошибка бронирования</h3>
-                        <p style="color: #6c757d; margin-bottom: 30px;">${message}</p>
-                        <button onclick="this.parentElement.parentElement.remove()"
-                                style="background: #dc3545; color: white; border: none; padding: 12px 30px; border-radius: 8px; font-size: 16px; cursor: pointer;">
-                            Закрыть
-                        </button>
-                    </div>
-                </div>
-            `;
-
-        document.body.appendChild(modal);
-    }
-
-    // Инициализация страницы
-    if (Object.keys(carriages).length > 0) {
-        renderTabs();
-        showCarriage(Math.min(...Object.keys(carriages)));
-    }
+    });
 </script>

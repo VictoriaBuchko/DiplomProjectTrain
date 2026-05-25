@@ -1,4 +1,4 @@
-﻿using train2.Models;
+﻿using train4.Models;
 
 namespace train4.Services.Interfaces
 {
@@ -15,5 +15,7 @@ namespace train4.Services.Interfaces
         Task<int> GetScheduleIdAsync(int trainId, DateTime travelDate);
 
         Task<(List<StationSequence>, bool)> GetRouteWithEditPermissionAsync(int trainId);
+
+        Task<bool> UpdateRouteDurationsAndPricesAsync(int trainId, List<StationSequence> updatedRoute);
     }
 }

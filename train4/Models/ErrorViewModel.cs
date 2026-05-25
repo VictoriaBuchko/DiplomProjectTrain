@@ -1,4 +1,4 @@
-namespace train2.Models
+namespace train4.Models
 {
     public class ErrorViewModel
     {

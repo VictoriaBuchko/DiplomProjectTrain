@@ -1,10 +1,9 @@
 ﻿using Microsoft.AspNetCore.Mvc;
-using train2.Models;
 using train4.Services.Interfaces;
 
-namespace train3.Controllers
+namespace train4.Controllers
 {
-    public class AccountantController : Controller
+    public class AccountantController : BaseController
     {
         private readonly IAccountingService _accountingService;
         private readonly ILogger<AccountantController> _logger;
@@ -17,200 +16,191 @@ namespace train3.Controllers
             _logger = logger;
         }
 
-        // Проверка авторизации бухгалтера
-        private bool IsAccountantAuthorized()
-        {
-            var userRole = HttpContext.Session.GetString("user_role");
-            return userRole == "group_accountants" || userRole == "group_admins";
-        }
+        // ─── ДОПОМІЖНИЙ МЕТОД ─────────────────────────────────────────────────────
 
-        // Главная панель бухгалтера
-        public async Task<IActionResult> Index()
-        {
-            if (!IsAccountantAuthorized())
-            {
-                TempData["ErrorMessage"] = "У вас немає прав доступу до панелі бухгалтера.";
-                return RedirectToAction("Index", "Home");
-            }
+        // Уніфікована відмова доступу для бухгалтера — єдине місце для повідомлення
+        private IActionResult DenyAccountant() =>
+            RedirectToHomeWithError("У вас немає прав доступу до панелі бухгалтера.");
 
+        // ─── ГОЛОВНА СТОРІНКА ─────────────────────────────────────────────────────
+
+        [HttpGet]
+        public IActionResult Index()
+        {
+            if (!IsAccountant()) return DenyAccountant();
             return View();
         }
 
-        // Страница подтверждения оплат
-        [HttpGet]
-        public async Task<IActionResult> PaymentConfirmation()
-        {
-            if (!IsAccountantAuthorized())
-            {
-                TempData["ErrorMessage"] = "У вас немає прав доступу до панелі бухгалтера.";
-                return RedirectToAction("Index", "Home");
-            }
+        // ─── ПІДТВЕРДЖЕННЯ ОПЛАТ ──────────────────────────────────────────────────
 
+        [HttpGet]
+        public IActionResult PaymentConfirmation()
+        {
+            if (!IsAccountant()) return DenyAccountant();
             return View();
         }
 
-        // API для получения неоплаченных билетов
+        // API: список неоплачених квитків (AJAX)
         [HttpGet]
-        public async Task<IActionResult> GetUnpaidTickets(int page = 1, int pageSize = 20, string searchQuery = "")
+        public async Task<IActionResult> GetUnpaidTickets(
+            int page = 1, int pageSize = 20, string searchQuery = "")
         {
-            if (!IsAccountantAuthorized())
-            {
+            if (!IsAccountant())
                 return Json(new { error = "Unauthorized" });
-            }
 
             try
             {
-                // Используем AccountingService
                 var tickets = await _accountingService.GetUnpaidTicketsAsync(page, pageSize, searchQuery);
                 var totalCount = await _accountingService.GetUnpaidTicketsCountAsync(searchQuery);
 
                 return Json(new
                 {
-                    tickets = tickets,
-                    totalCount = totalCount,
+                    tickets,
+                    totalCount,
                     currentPage = page,
                     totalPages = (int)Math.Ceiling((double)totalCount / pageSize)
                 });
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Помилка при отриманні неоплачених квитків");
+                _logger.LogError(ex, "Помилка при отриманні неоплачених квитків");
                 return Json(new { error = "Помилка при отриманні даних" });
             }
         }
 
-        // API для подтверждения оплаты билета
+        // API: підтвердження оплати квитка (AJAX)
         [HttpPost]
         public async Task<IActionResult> ConfirmPayment(int ticketId, decimal paidAmount)
         {
-            if (!IsAccountantAuthorized())
-            {
+            if (!IsAccountant())
                 return Json(new { success = false, message = "У вас немає прав доступу." });
-            }
 
             try
             {
-                // Используем AccountingService
                 var result = await _accountingService.ConfirmTicketPaymentAsync(ticketId, paidAmount, "cash");
                 return Json(result);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Помилка при підтвердженні оплати квитка {TicketId}", ticketId);
+                _logger.LogError(ex, "Помилка при підтвердженні оплати квитка {TicketId}", ticketId);
                 return Json(new { success = false, message = "Помилка при підтвердженні оплати" });
             }
         }
 
-        // Страница финансовых отчетов
-        [HttpGet]
-        public async Task<IActionResult> FinancialReports()
-        {
-            if (!IsAccountantAuthorized())
-            {
-                TempData["ErrorMessage"] = "У вас немає прав доступу до панелі бухгалтера.";
-                return RedirectToAction("Index", "Home");
-            }
+        // ─── ФІНАНСОВІ ЗВІТИ ──────────────────────────────────────────────────────
 
+        [HttpGet]
+        public IActionResult FinancialReports()
+        {
+            if (!IsAccountant()) return DenyAccountant();
             return View();
         }
 
-        // API для получения финансового отчета
+        // API: загальний фінансовий звіт (AJAX)
         [HttpGet]
-        public async Task<IActionResult> GetFinancialReport(DateTime? startDate, DateTime? endDate, string reportType = "summary")
+        public async Task<IActionResult> GetFinancialReport(
+            DateTime? startDate, DateTime? endDate, string reportType = "summary")
         {
-            if (!IsAccountantAuthorized())
-            {
+            if (!IsAccountant())
                 return Json(new { error = "Unauthorized" });
-            }
 
             try
             {
-                // По умолчанию за текущий месяц
-                if (!startDate.HasValue) startDate = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
-                if (!endDate.HasValue) endDate = DateTime.Now.Date;
+                // Значення за замовчуванням — поточний місяць
+                startDate ??= new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
+                endDate ??= DateTime.Now.Date;
 
-                // Используем AccountingService
-                var report = await _accountingService.GetFinancialReportAsync(startDate.Value, endDate.Value, reportType);
+                var report = await _accountingService.GetFinancialReportAsync(
+                    startDate.Value, endDate.Value, reportType);
+
                 return Json(report);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Помилка при генерації фінансового звіту");
+                _logger.LogError(ex, "Помилка при генерації фінансового звіту");
                 return Json(new { error = "Помилка при генерації звіту" });
             }
         }
 
-        // API для получения подробной статистики по дням
+        // API: статистика по днях (AJAX)
         [HttpGet]
         public async Task<IActionResult> GetDailyStatistics(DateTime startDate, DateTime endDate)
         {
-            if (!IsAccountantAuthorized())
-            {
+            if (!IsAccountant())
                 return Json(new { error = "Unauthorized" });
-            }
 
             try
             {
-                // Используем AccountingService
                 var statistics = await _accountingService.GetDailyStatisticsAsync(startDate, endDate);
                 return Json(statistics);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Помилка при отриманні денної статистики");
+                _logger.LogError(ex, "Помилка при отриманні денної статистики");
                 return Json(new { error = "Помилка при отриманні статистики" });
             }
         }
 
-        // API для экспорта отчета в CSV
+        // Експорт звіту у форматі CSV
         [HttpGet]
-        public async Task<IActionResult> ExportReport(DateTime startDate, DateTime endDate, string format = "csv")
+        public async Task<IActionResult> ExportReport(
+            DateTime startDate, DateTime endDate, string format = "csv")
         {
-            if (!IsAccountantAuthorized())
-            {
-                TempData["ErrorMessage"] = "У вас немає прав доступу.";
-                return RedirectToAction("Index");
-            }
+            // Єдиний стиль відмови доступу — через DenyAccountant()
+            if (!IsAccountant()) return DenyAccountant();
 
             try
             {
-                // Используем AccountingService
                 var reportData = await _accountingService.GetDetailedFinancialReportAsync(startDate, endDate);
 
-                if (format.ToLower() == "csv")
-                {
-                    var csv = GenerateCsvReport(reportData);
-                    var fileName = $"financial_report_{startDate:yyyy-MM-dd}_{endDate:yyyy-MM-dd}.csv";
+                if (format.ToLower() != "csv")
+                    return BadRequest("Непідтримуваний формат");
 
-                    return File(System.Text.Encoding.UTF8.GetBytes(csv), "text/csv", fileName);
-                }
+                var csv = GenerateCsvReport(reportData);
+                var fileName = $"financial_report_{startDate:yyyy-MM-dd}_{endDate:yyyy-MM-dd}.csv";
 
-                return BadRequest("Непідтримуваний формат");
+                return File(System.Text.Encoding.UTF8.GetBytes(csv), "text/csv", fileName);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "Помилка при експорті звіту");
+                _logger.LogError(ex, "Помилка при експорті звіту");
                 TempData["ErrorMessage"] = "Помилка при експорті звіту";
                 return RedirectToAction("FinancialReports");
             }
         }
 
+        // ─── ПРИВАТНІ ДОПОМІЖНІ МЕТОДИ ────────────────────────────────────────────
+
         private string GenerateCsvReport(List<Dictionary<string, object>> reportData)
         {
             var csv = new System.Text.StringBuilder();
-
-            // Заголовки
             csv.AppendLine("Дата,Номер квитка,Клієнт,Поїзд,Маршрут,Сума,Статус,Дата оплати");
 
-            // Данные
             foreach (var row in reportData)
             {
-                csv.AppendLine($"{row["travel_date"]},{row["ticket_id"]},{row["client_name"]},{row["train_number"]},{row["route"]},{row["total_price"]},{row["status"]},{row["payment_date"]}");
+                // Безпечне читання значень — захист від NullReferenceException
+                row.TryGetValue("travel_date", out var travelDate);
+                row.TryGetValue("ticket_id", out var ticketId);
+                row.TryGetValue("client_name", out var clientName);
+                row.TryGetValue("train_number", out var trainNumber);
+                row.TryGetValue("route", out var route);
+                row.TryGetValue("total_price", out var totalPrice);
+                row.TryGetValue("status", out var status);
+                row.TryGetValue("payment_date", out var paymentDate);
+
+                // Екрануємо поля що можуть містити коми (назви клієнтів, маршрути)
+                csv.AppendLine(
+                    $"{travelDate ?? ""}," +
+                    $"{ticketId ?? ""}," +
+                    $"\"{clientName ?? ""}\"," +
+                    $"{trainNumber ?? ""}," +
+                    $"\"{route ?? ""}\"," +
+                    $"{totalPrice ?? ""}," +
+                    $"{status ?? ""}," +
+                    $"{paymentDate ?? ""}");
             }
 
             return csv.ToString();
         }
-
-       
     }
 }

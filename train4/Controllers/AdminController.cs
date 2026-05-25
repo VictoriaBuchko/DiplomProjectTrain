@@ -1,12 +1,10 @@
 ﻿using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using train2.Models;
-using train4.Services.Implementation;
+using train4.Models;
 using train4.Services.Interfaces;
 
-namespace train2.Controllers
+namespace train4.Controllers
 {
-    public class AdminController : Controller
+    public class AdminController : BaseController
     {
         private readonly ILogger<AdminController> _logger;
         private readonly ITrainService _trainService;
@@ -28,100 +26,80 @@ namespace train2.Controllers
             _analyticsService = analyticsService;
         }
 
-        // Головна сторінка адміністратора
+        // ─── ДОПОМІЖНИЙ МЕТОД ─────────────────────────────────────────────────────
+
+        // Уніфікований редирект для відмови в доступі адміну
+        private IActionResult DenyAdmin() =>
+            RedirectToAction("AccessDenied", "Account");
+
+        // ─── ГОЛОВНА СТОРІНКА ─────────────────────────────────────────────────────
+
         [HttpGet]
         public async Task<IActionResult> Index()
         {
-            // Перевірка ролі користувача (адміністратор)
-            var userRole = HttpContext.Session.GetString("user_role");
-            if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-            {
-                return RedirectToAction("AccessDenied", "Account");
-            }
+            if (!IsAdmin()) return DenyAdmin();
 
-            // Отримання списку всіх потягів для відображення
             var trains = await _trainService.GetAllTrainsAsync();
             return View(trains);
         }
 
-        // Сторінка створення нового потяга
         [HttpGet]
-        public async Task<IActionResult> CreateTrain()
+        public IActionResult AdminMenu()
         {
-            // Перевірка ролі користувача (адміністратор)
-            var userRole = HttpContext.Session.GetString("user_role");
-            if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-            {
-                return RedirectToAction("AccessDenied", "Account");
-            }
-
-            // Отримання типів вагонів для вибору
-            var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-            ViewBag.CarriageTypes = carriageTypes;
-
+            if (!IsAdmin()) return DenyAdmin();
             return View();
         }
 
-        // Обробка POST-запиту на створення потяга
-        [HttpPost]
-        public async Task<IActionResult> CreateTrain(int trainNumber, int carriageCount, List<int> carriageTypeIds, List<int> carriageNumbers)
+        // ─── ПОТЯГИ ───────────────────────────────────────────────────────────────
+
+        [HttpGet]
+        public async Task<IActionResult> CreateTrain()
         {
-            // Перевірка ролі користувача (адміністратор)
-            var userRole = HttpContext.Session.GetString("user_role");
-            if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-            {
-                return RedirectToAction("AccessDenied", "Account");
-            }
+            if (!IsAdmin()) return DenyAdmin();
 
-            // Перевірка наявності даних
-            if (carriageTypeIds == null || carriageTypeIds.Count == 0 || carriageNumbers == null || carriageNumbers.Count == 0)
-            {
+            ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
+            return View();
+        }
+
+        [HttpPost]
+        public async Task<IActionResult> CreateTrain(
+            int trainNumber, int carriageCount,
+            List<int> carriageTypeIds, List<int> carriageNumbers)
+        {
+            if (!IsAdmin()) return DenyAdmin();
+
+            if (carriageTypeIds == null || carriageTypeIds.Count == 0)
                 ModelState.AddModelError("", "Необхідно вказати типи вагонів та їх номери");
-                var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                ViewBag.CarriageTypes = carriageTypes;
-                return View();
-            }
 
-            // Перевірка кількості вагонів
-            if (carriageTypeIds.Count != carriageCount || carriageNumbers.Count != carriageCount)
-            {
+            if (carriageTypeIds?.Count != carriageCount || carriageNumbers?.Count != carriageCount)
                 ModelState.AddModelError("", "Кількість типів вагонів та їх номерів повинна відповідати загальній кількості вагонів");
-                var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                ViewBag.CarriageTypes = carriageTypes;
+
+            if (!ModelState.IsValid)
+            {
+                ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
                 return View();
             }
 
             try
             {
-                // Створення нового потяга
-                var train = new Train
-                {
-                    train_number = trainNumber,
-                    carriage_count = carriageCount
-                };
-
-                // Виклик сервісу для створення потяга з вагонами
-                var result = await _trainService.CreateTrainWithCarriagesAsync(trainNumber, carriageTypeIds.ToArray(), carriageNumbers.ToArray());
+                var result = await _trainService.CreateTrainWithCarriagesAsync(
+                    trainNumber, carriageTypeIds!.ToArray(), carriageNumbers!.ToArray());
 
                 if (result.Success)
                 {
                     TempData["SuccessMessage"] = "Потяг успішно створено!";
                     return RedirectToAction("Index");
                 }
-                else
-                {
-                    ModelState.AddModelError("", result.ErrorMessage);
-                    var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                    ViewBag.CarriageTypes = carriageTypes;
-                    return View();
-                }
+
+                ModelState.AddModelError("", result.ErrorMessage);
+                ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
+                return View();
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Помилка при створенні потяга");
-                ModelState.AddModelError("", "Сталася помилка при створенні потяга: " + ex.Message);
-                var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                ViewBag.CarriageTypes = carriageTypes;
+                ModelState.AddModelError("", "Сталася помилка при створенні потяга");
+                ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
                 return View();
             }
         }
@@ -129,69 +107,39 @@ namespace train2.Controllers
         [HttpGet]
         public async Task<IActionResult> TrainDetails(int id)
         {
-            var userRole = HttpContext.Session.GetString("user_role");
-            if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-            {
-                return RedirectToAction("AccessDenied", "Account");
-            }
+            if (!IsAdmin()) return DenyAdmin();
 
             var (train, seatCounts) = await _trainService.GetTrainDetailsAsync(id);
             if (train == null)
-            {
                 return NotFound();
-            }
 
             ViewBag.SeatCounts = seatCounts;
             return View(train);
         }
 
         [HttpGet]
-        public IActionResult AdminMenu()
-        {
-            var userRole = HttpContext.Session.GetString("user_role");
-            if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-            {
-                return RedirectToAction("AccessDenied", "Account");
-            }
-
-            return View();
-        }
-
-        [HttpGet]
         public async Task<IActionResult> EditTrain(int id)
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             try
             {
-                var userRole = HttpContext.Session.GetString("user_role");
-                if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-                {
-                    return RedirectToAction("AccessDenied", "Account");
-                }
-
                 var (train, carriages) = await _trainService.GetTrainForEditAsync(id);
-
                 if (train == null)
                 {
                     TempData["ErrorMessage"] = "Потяг не знайдено";
                     return RedirectToAction("Index");
                 }
 
-                // Отримуємо список типів вагонів для вибору
-                var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                ViewBag.CarriageTypes = carriageTypes;
-
-                // Передаємо інформацію про існуючі вагони
+                ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
                 ViewBag.ExistingCarriages = carriages;
-
-                // Отримуємо інформацію про вагони з бронюваннями
-                var carriagesWithBookings = await _trainService.GetCarriagesWithBookingsAsync(id);
-                ViewBag.CarriagesWithBookings = carriagesWithBookings;
+                ViewBag.CarriagesWithBookings = await _trainService.GetCarriagesWithBookingsAsync(id);
 
                 return View(train);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Помилка при отриманні потяга для редагування {id}");
+                _logger.LogError(ex, "Помилка при отриманні потяга для редагування {Id}", id);
                 TempData["ErrorMessage"] = "Помилка при завантаженні потяга для редагування";
                 return RedirectToAction("Index");
             }
@@ -199,114 +147,108 @@ namespace train2.Controllers
 
         [HttpPost]
         [ValidateAntiForgeryToken]
-        public async Task<IActionResult> EditTrain(int id, int trainNumber, int[] carriageTypeIds, int[] carriageNumbers, int[] existingCarriageIds)
+        public async Task<IActionResult> EditTrain(
+            int id, int trainNumber,
+            int[] carriageTypeIds, int[] carriageNumbers, int[] existingCarriageIds)
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             try
             {
-                var userRole = HttpContext.Session.GetString("user_role");
-                if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-                {
-                    return RedirectToAction("AccessDenied", "Account");
-                }
-
-                // Логирование полученных данных для диагностики
-                _logger.LogInformation($"EditTrain POST: id={id}, trainNumber={trainNumber}");
-                _logger.LogInformation($"carriageTypeIds: [{string.Join(", ", carriageTypeIds ?? new int[0])}]");
-                _logger.LogInformation($"carriageNumbers: [{string.Join(", ", carriageNumbers ?? new int[0])}]");
-                _logger.LogInformation($"existingCarriageIds: [{string.Join(", ", existingCarriageIds ?? new int[0])}]");
-
-                // Базовая валидация
+                // Валідація
                 if (trainNumber <= 0)
-                {
-                    TempData["ErrorMessage"] = "Номер потяга має бути більше 0";
-                    return await ReloadEditTrainView(id);
-                }
+                    ModelState.AddModelError("", "Номер потяга має бути більше 0");
 
                 if (carriageTypeIds == null || carriageTypeIds.Length == 0)
-                {
-                    TempData["ErrorMessage"] = "Потяг має мати хоча б один вагон";
+                    ModelState.AddModelError("", "Потяг має мати хоча б один вагон");
+
+                if (carriageTypeIds?.Length != carriageNumbers?.Length)
+                    ModelState.AddModelError("", "Кількість типів вагонів не відповідає кількості номерів");
+
+                if (carriageNumbers != null && carriageNumbers.Length != carriageNumbers.Distinct().Count())
+                    ModelState.AddModelError("", "Номери вагонів повинні бути унікальними");
+
+                if (!ModelState.IsValid)
                     return await ReloadEditTrainView(id);
-                }
 
-                if (carriageTypeIds.Length != carriageNumbers.Length)
+                // Вирівнюємо масив existingCarriageIds до довжини carriageTypeIds
+                existingCarriageIds ??= new int[carriageTypeIds!.Length];
+                if (existingCarriageIds.Length != carriageTypeIds!.Length)
                 {
-                    TempData["ErrorMessage"] = "Кількість типів вагонів не відповідає кількості номерів вагонів";
-                    return await ReloadEditTrainView(id);
+                    var aligned = new int[carriageTypeIds.Length];
+                    Array.Copy(existingCarriageIds, aligned,
+                        Math.Min(existingCarriageIds.Length, carriageTypeIds.Length));
+                    existingCarriageIds = aligned;
                 }
 
-                // Исправляем массив existingCarriageIds если нужно
-                if (existingCarriageIds == null)
-                {
-                    existingCarriageIds = new int[carriageTypeIds.Length];
-                }
-                else if (existingCarriageIds.Length != carriageTypeIds.Length)
-                {
-                    var newArray = new int[carriageTypeIds.Length];
-                    Array.Copy(existingCarriageIds, newArray, Math.Min(existingCarriageIds.Length, carriageTypeIds.Length));
-                    existingCarriageIds = newArray;
-                }
-
-                // Проверяем уникальность номеров вагонов
-                if (carriageNumbers.Length != carriageNumbers.Distinct().Count())
-                {
-                    TempData["ErrorMessage"] = "Номери вагонів повинні бути унікальними";
-                    return await ReloadEditTrainView(id);
-                }
-
-                // Формируем данные для обновления
-                var carriageData = new List<Dictionary<string, object>>();
-
-                for (int i = 0; i < carriageTypeIds.Length; i++)
+                var carriageData = carriageTypeIds.Select((typeId, i) =>
                 {
                     var carriage = new Dictionary<string, object>
                     {
-                        ["carriage_type_id"] = carriageTypeIds[i],
-                        ["carriage_number"] = carriageNumbers[i]
+                        ["carriage_type_id"] = typeId,
+                        ["carriage_number"] = carriageNumbers![i]
                     };
-
-                    // Если это существующий вагон, добавляем его ID
                     if (existingCarriageIds[i] > 0)
-                    {
                         carriage["train_carriage_types_id"] = existingCarriageIds[i];
-                    }
+                    return carriage;
+                }).ToList();
 
-                    carriageData.Add(carriage);
-                }
-
-                // Логирование данных перед отправкой
-                _logger.LogInformation($"Carriage data count: {carriageData.Count}");
-                foreach (var item in carriageData)
-                {
-                    _logger.LogInformation($"Carriage: {string.Join(", ", item.Select(kv => $"{kv.Key}={kv.Value}"))}");
-                }
-
-                // Обновляем поезд
                 var result = await _trainService.UpdateTrainAsync(id, trainNumber, carriageData);
 
                 if (result.Success)
                 {
-                    // Показываем информационное сообщение о результате
-                    if (!string.IsNullOrEmpty(result.ErrorMessage))
-                    {
-                        TempData["InfoMessage"] = result.ErrorMessage; // Информация о защищенных вагонах
-                    }
-                    else
-                    {
-                        TempData["SuccessMessage"] = $"Потяг №{trainNumber} успішно оновлено";
-                    }
+                    TempData["SuccessMessage"] = string.IsNullOrEmpty(result.ErrorMessage)
+                        ? $"Потяг №{trainNumber} успішно оновлено"
+                        : result.ErrorMessage; // попередження (наприклад, часткове оновлення)
                     return RedirectToAction("Index");
                 }
-                else
-                {
-                    TempData["ErrorMessage"] = result.ErrorMessage;
-                    return await ReloadEditTrainView(id);
-                }
+
+                TempData["ErrorMessage"] = result.ErrorMessage;
+                return await ReloadEditTrainView(id);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, $"Помилка при оновленні потяга {id}");
+                _logger.LogError(ex, "Помилка при оновленні потяга {Id}", id);
                 TempData["ErrorMessage"] = "Неочікувана помилка при оновленні потяга";
                 return await ReloadEditTrainView(id);
+            }
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> ToggleTrainStatus(int trainId)
+        {
+            if (!IsAdmin())
+                return Json(new { success = false, message = "Немає доступу" });
+
+            try
+            {
+                var result = await _trainService.ToggleTrainStatusAsync(trainId);
+
+                return Json(result.Success
+                    ? new
+                    {
+                        success = true,
+                        message = result.Message,
+                        newStatus = result.NewStatus,
+                        statusText = result.NewStatus ? "Активний" : "Неактивний",
+                        buttonText = result.NewStatus ? "Деактивувати" : "Активувати",
+                        buttonClass = result.NewStatus ? "btn-danger" : "btn-success"
+                    }
+                    : new
+                    {
+                        success = false,
+                        message = result.Message,
+                        newStatus = false,
+                        statusText = "",
+                        buttonText = "",
+                        buttonClass = ""
+                    });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка зміни статусу потяга {TrainId}", trainId);
+                return Json(new { success = false, message = "Неочікувана помилка при зміні статусу потяга" });
             }
         }
 
@@ -315,13 +257,9 @@ namespace train2.Controllers
             try
             {
                 var (train, carriages) = await _trainService.GetTrainForEditAsync(trainId);
-                var carriageTypes = await _trainService.GetAllCarriageTypesAsync();
-                var carriagesWithBookings = await _trainService.GetCarriagesWithBookingsAsync(trainId);
-
-                ViewBag.CarriageTypes = carriageTypes;
+                ViewBag.CarriageTypes = await _trainService.GetAllCarriageTypesAsync();
                 ViewBag.ExistingCarriages = carriages ?? new List<Dictionary<string, object>>();
-                ViewBag.CarriagesWithBookings = carriagesWithBookings;
-
+                ViewBag.CarriagesWithBookings = await _trainService.GetCarriagesWithBookingsAsync(trainId);
                 return View("EditTrain", train);
             }
             catch
@@ -330,66 +268,13 @@ namespace train2.Controllers
             }
         }
 
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> ToggleTrainStatus(int trainId)
-        {
-            try
-            {
-                var userRole = HttpContext.Session.GetString("user_role");
-                if (string.IsNullOrEmpty(userRole) || userRole != "group_admins")
-                {
-                    return Json(new { success = false, message = "Немає доступу" });
-                }
-
-                // Логування для діагностики
-                _logger.LogInformation($"Attempting to toggle train status for ID: {trainId}");
-
-                if (trainId <= 0)
-                {
-                    _logger.LogWarning($"Invalid train ID received: {trainId}");
-                    return Json(new { success = false, message = "Некоректний ID потяга" });
-                }
-
-                var result = await _trainService.ToggleTrainStatusAsync(trainId);
-
-                _logger.LogInformation($"Toggle result: Success={result.Success}, Message={result.Message}, NewStatus={result.NewStatus}");
-
-                if (result.Success)
-                {
-                    return Json(new
-                    {
-                        success = true,
-                        message = result.Message,
-                        newStatus = result.NewStatus,
-                        statusText = result.NewStatus ? "Активний" : "Неактивний",
-                        buttonText = result.NewStatus ? "Деактивувати" : "Активувати",
-                        buttonClass = result.NewStatus ? "btn-danger" : "btn-success"
-                    });
-                }
-                else
-                {
-                    return Json(new
-                    {
-                        success = false,
-                        message = result.Message
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, $"Помилка зміни статусу потяга {trainId}");
-                return Json(new
-                {
-                    success = false,
-                    message = "Неочікувана помилка при зміні статусу потяга"
-                });
-            }
-        }
+        // ─── МАРШРУТИ ─────────────────────────────────────────────────────────────
 
         [HttpGet]
         public async Task<IActionResult> RouteIndex()
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             var trains = await _trainService.GetAllTrainsAsync();
             return View(trains);
         }
@@ -397,65 +282,20 @@ namespace train2.Controllers
         [HttpGet]
         public async Task<IActionResult> RouteDetails(int trainId)
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             var (trainNumber, route) = await _scheduleService.GetRouteByTrainIdAsync(trainId);
             ViewBag.TrainNumber = trainNumber;
             return View(route);
         }
 
         [HttpGet]
-        public async Task<IActionResult> ManageStations()
-        {
-            var stations = await _stationService.GetAllStationsAsync();
-            return View(stations);
-        }
-
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> AddStation(string newStationName)
-        {
-            if (string.IsNullOrWhiteSpace(newStationName))
-            {
-                TempData["ErrorMessage"] = "Назва станції не може бути порожньою.";
-                return RedirectToAction("ManageStations");
-            }
-
-            var result = await _stationService.AddStationAsync(newStationName.Trim());
-            TempData["ResultMessage"] = result;
-            return RedirectToAction("ManageStations");
-        }
-
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> DeleteStation(int stationId)
-        {
-            var result = await _stationService.DeleteStationAsync(stationId);
-            TempData["ResultMessage"] = result;
-            return RedirectToAction("ManageStations");
-        }
-
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> UpdateStationName(int stationId, string newName)
-        {
-            if (string.IsNullOrWhiteSpace(newName))
-            {
-                TempData["ErrorMessage"] = "Назва станції не може бути порожньою.";
-                return RedirectToAction("ManageStations");
-            }
-
-            var result = await _stationService.UpdateStationNameAsync(stationId, newName.Trim());
-            TempData["ResultMessage"] = result;
-            return RedirectToAction("ManageStations");
-        }
-
-        [HttpGet]
         public async Task<IActionResult> CreateRoute()
         {
-            var trains = await _trainService.GetAllTrainsAsync();
-            var stations = await _stationService.GetAllStationsAsync();
+            if (!IsAdmin()) return DenyAdmin();
 
-            ViewBag.Trains = trains;
-            ViewBag.Stations = stations;
+            ViewBag.Trains = await _trainService.GetAllTrainsAsync();
+            ViewBag.Stations = await _stationService.GetAllStationsAsync();
             return View();
         }
 
@@ -463,6 +303,8 @@ namespace train2.Controllers
         [ValidateAntiForgeryToken]
         public async Task<IActionResult> CreateRoute(int trainId, List<int> stationIds)
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             if (stationIds == null || stationIds.Count < 2)
             {
                 TempData["ErrorMessage"] = "Маршрут повинен містити щонайменше дві станції.";
@@ -470,6 +312,7 @@ namespace train2.Controllers
             }
 
             var result = await _scheduleService.CreateRouteAsync(trainId, stationIds);
+
             if (result.Success)
             {
                 TempData["SuccessMessage"] = "Маршрут успішно створено!";
@@ -480,52 +323,155 @@ namespace train2.Controllers
             return RedirectToAction("CreateRoute");
         }
 
-
         [HttpGet]
         public async Task<IActionResult> EditRoute(int trainId)
         {
-            var (route, canFullyEdit) = await _scheduleService.GetRouteWithEditPermissionAsync(trainId);
+            if (!IsAdmin()) return DenyAdmin();
 
-            ViewBag.TrainId = trainId;
-            ViewBag.CanFullyEdit = canFullyEdit;
+            try
+            {
+                var (route, canFullyEdit) = await _scheduleService.GetRouteWithEditPermissionAsync(trainId);
 
-            return View(route); // передаємо список станцій маршруту
+                if (route == null || route.Count == 0)
+                {
+                    TempData["ErrorMessage"] = "Маршрут для цього потяга не знайдено.";
+                    return RedirectToAction("RouteIndex");
+                }
+
+                var trains = await _trainService.GetAllTrainsAsync();
+                var currentTrain = trains.FirstOrDefault(t => t.train_id == trainId);
+
+                ViewBag.TrainId = trainId;
+                ViewBag.TrainNumber = currentTrain?.train_number ?? trainId;
+                ViewBag.CanFullyEdit = canFullyEdit;
+
+                return View(route);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при завантаженні маршруту для редагування, потяг {TrainId}", trainId);
+                TempData["ErrorMessage"] = "Помилка при завантаженні маршруту для редагування.";
+                return RedirectToAction("RouteIndex");
+            }
         }
 
-        //[HttpPost]
-        //[ValidateAntiForgeryToken]
-        //public async Task<IActionResult> EditRoute(int trainId, List<StationSequence> updatedRoute)
-        //{
-        //    if (!ModelState.IsValid)
-        //        return View(updatedRoute);
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> EditRoute(int trainId, List<StationSequence> updatedRoute)
+        {
+            if (!IsAdmin()) return DenyAdmin();
 
-        //    bool success = await _scheduleService.UpdateRouteDurationsAndPricesAsync(trainId, updatedRoute);
+            try
+            {
+                // Прибираємо помилки ModelState для навігаційних властивостей (вони не редагуються)
+                var navKeys = ModelState.Keys.Where(k =>
+                    k.Contains("NextStation") || k.Contains("PreviousStation") ||
+                    k.Contains("NextStations") || k.Contains("PreviousStations") ||
+                    k.Contains("Train.") || k.Contains("Stations.")).ToList();
 
-        //    if (success)
-        //    {
-        //        TempData["SuccessMessage"] = "Маршрут оновлено успішно.";
-        //        return RedirectToAction("RouteDetails", new { trainId });
-        //    }
+                foreach (var key in navKeys)
+                    ModelState.Remove(key);
 
-        //    TempData["ErrorMessage"] = "Помилка при оновленні маршруту.";
-        //    return View(updatedRoute);
-        //}
+                if (updatedRoute == null || updatedRoute.Count == 0)
+                {
+                    TempData["ErrorMessage"] = "Маршрут не може бути порожнім.";
+                    return RedirectToAction("EditRoute", new { trainId });
+                }
 
+                if (!ModelState.IsValid)
+                {
+                    TempData["ErrorMessage"] = "Некоректні дані для оновлення маршруту.";
+                    return RedirectToAction("EditRoute", new { trainId });
+                }
 
+                var success = await _scheduleService.UpdateRouteDurationsAndPricesAsync(trainId, updatedRoute);
 
+                if (success)
+                {
+                    TempData["SuccessMessage"] = "Маршрут успішно оновлено!";
+                    return RedirectToAction("RouteDetails", new { trainId });
+                }
+
+                TempData["ErrorMessage"] = "Помилка при оновленні маршруту.";
+                return RedirectToAction("EditRoute", new { trainId });
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Виняток при редагуванні маршруту для потяга {TrainId}", trainId);
+                TempData["ErrorMessage"] = "Неочікувана помилка при оновленні маршруту.";
+                return RedirectToAction("EditRoute", new { trainId });
+            }
+        }
+
+        // ─── СТАНЦІЇ ──────────────────────────────────────────────────────────────
+
+        [HttpGet]
+        public async Task<IActionResult> ManageStations()
+        {
+            if (!IsAdmin()) return DenyAdmin();
+
+            var stations = await _stationService.GetAllStationsAsync();
+            return View(stations);
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> AddStation(string newStationName)
+        {
+            if (!IsAdmin()) return DenyAdmin();
+
+            if (string.IsNullOrWhiteSpace(newStationName))
+            {
+                TempData["ErrorMessage"] = "Назва станції не може бути порожньою.";
+                return RedirectToAction("ManageStations");
+            }
+
+            TempData["ResultMessage"] = await _stationService.AddStationAsync(newStationName.Trim());
+            return RedirectToAction("ManageStations");
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> DeleteStation(int stationId)
+        {
+            if (!IsAdmin()) return DenyAdmin();
+
+            TempData["ResultMessage"] = await _stationService.DeleteStationAsync(stationId);
+            return RedirectToAction("ManageStations");
+        }
+
+        [HttpPost]
+        [ValidateAntiForgeryToken]
+        public async Task<IActionResult> UpdateStationName(int stationId, string newName)
+        {
+            if (!IsAdmin()) return DenyAdmin();
+
+            if (string.IsNullOrWhiteSpace(newName))
+            {
+                TempData["ErrorMessage"] = "Назва станції не може бути порожньою.";
+                return RedirectToAction("ManageStations");
+            }
+
+            TempData["ResultMessage"] = await _stationService.UpdateStationNameAsync(stationId, newName.Trim());
+            return RedirectToAction("ManageStations");
+        }
+
+        // ─── АНАЛІТИКА ────────────────────────────────────────────────────────────
 
         [HttpGet]
         public IActionResult Analytics()
         {
+            if (!IsAdmin()) return DenyAdmin();
             return View();
         }
 
         [HttpPost]
         public async Task<IActionResult> Analytics(DateTime startDate, DateTime endDate)
         {
+            if (!IsAdmin()) return DenyAdmin();
+
             ViewBag.Start = startDate;
             ViewBag.End = endDate;
-
             ViewBag.TopFilled = await _analyticsService.GetTopFilledRoutesAsync(startDate, endDate);
             ViewBag.TopIncome = await _analyticsService.GetTopIncomeRoutesAsync(startDate, endDate);
             ViewBag.PopularRoutes = await _analyticsService.GetMostPopularRoutesAsync(startDate, endDate);

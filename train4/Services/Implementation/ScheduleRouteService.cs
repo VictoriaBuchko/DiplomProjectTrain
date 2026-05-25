@@ -6,15 +6,16 @@ namespace train4.Services.Implementation
     public class ScheduleRouteService : BaseDatabaseService, Interfaces.IScheduleRouteService
     {
         public ScheduleRouteService(
-                    IConfiguration configuration,
-                    IHttpContextAccessor httpContextAccessor,
-                    ILogger<ScheduleRouteService> logger)
-                    : base(configuration, httpContextAccessor, logger) { }
+            IConfiguration configuration,
+            IHttpContextAccessor httpContextAccessor,
+            ILogger<ScheduleRouteService> logger)
+            : base(configuration, httpContextAccessor, logger) { }
+
+        // ─── СПИСОК РОЗКЛАДІВ ─────────────────────────────────────────────────────
 
         public async Task<List<Dictionary<string, object>>> GetAllSchedulesAsync()
         {
             var schedules = new List<Dictionary<string, object>>();
-
             try
             {
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
@@ -30,7 +31,7 @@ namespace train4.Services.Implementation
                         ["schedule_id"] = reader.GetInt32(reader.GetOrdinal("schedule_id")),
                         ["train_id"] = reader.GetInt32(reader.GetOrdinal("train_id")),
                         ["date"] = reader.GetDateTime(reader.GetOrdinal("date")),
-                        ["weekdays"] = reader.GetString(reader.GetOrdinal("weekdays")),
+                        ["weekdays"] = reader.IsDBNull(reader.GetOrdinal("weekdays")) ? string.Empty : reader.GetString(reader.GetOrdinal("weekdays")),
                         ["departure_time"] = reader.GetTimeSpan(reader.GetOrdinal("departure_time")),
                         ["train_number"] = reader.GetInt32(reader.GetOrdinal("train_number")),
                         ["train_is_active"] = reader.GetBoolean(reader.GetOrdinal("train_is_active")),
@@ -48,8 +49,61 @@ namespace train4.Services.Implementation
             return schedules;
         }
 
+        public async Task<List<Dictionary<string, object>>> GetSchedulesWithFiltersAsync(
+            int? trainId = null, DateTime? fromDate = null,
+            DateTime? toDate = null, bool? isActive = null)
+        {
+            var schedules = new List<Dictionary<string, object>>();
+            try
+            {
+                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
+                await conn.OpenAsync();
 
-        public async Task<(bool Success, string ErrorMessage)> CreateScheduleAsync(int trainId, DateTime date, TimeSpan departureTime, string weekdays)
+                using var cmd = new NpgsqlCommand(@"
+                    SELECT * FROM get_schedules_with_filters(
+                        @trainId::INTEGER, @fromDate::DATE,
+                        @toDate::DATE, @isActive::BOOLEAN)", conn);
+
+                cmd.Parameters.AddWithValue("trainId",
+                    trainId.HasValue ? (object)trainId.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("fromDate",
+                    fromDate.HasValue ? (object)fromDate.Value.Date : DBNull.Value);
+                cmd.Parameters.AddWithValue("toDate",
+                    toDate.HasValue ? (object)toDate.Value.Date : DBNull.Value);
+                cmd.Parameters.AddWithValue("isActive",
+                    isActive.HasValue ? (object)isActive.Value : DBNull.Value);
+
+                using var reader = await cmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    schedules.Add(new Dictionary<string, object>
+                    {
+                        ["schedule_id"] = reader.GetInt32(reader.GetOrdinal("schedule_id")),
+                        ["train_id"] = reader.GetInt32(reader.GetOrdinal("train_id")),
+                        ["date"] = reader.GetDateTime(reader.GetOrdinal("date")),
+                        ["weekdays"] = reader.IsDBNull(reader.GetOrdinal("weekdays")) ? string.Empty : reader.GetString(reader.GetOrdinal("weekdays")),
+                        ["departure_time"] = reader.GetTimeSpan(reader.GetOrdinal("departure_time")),
+                        ["train_number"] = reader.GetInt32(reader.GetOrdinal("train_number")),
+                        ["train_is_active"] = reader.GetBoolean(reader.GetOrdinal("train_is_active")),
+                        ["tickets_count"] = reader.GetInt32(reader.GetOrdinal("tickets_count")),
+                        // is_active — поле відсутнє у get_schedules_with_filters,
+                        // використовуємо train_is_active як fallback
+                        ["is_active"] = reader.GetBoolean(reader.GetOrdinal("train_is_active"))
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Помилка при отриманні розкладів з фільтрами");
+            }
+
+            return schedules;
+        }
+
+        // ─── CRUD РОЗКЛАДУ ────────────────────────────────────────────────────────
+
+        public async Task<(bool Success, string ErrorMessage)> CreateScheduleAsync(
+            int trainId, DateTime date, TimeSpan departureTime, string weekdays)
         {
             try
             {
@@ -57,29 +111,28 @@ namespace train4.Services.Implementation
                 await conn.OpenAsync();
 
                 using var cmd = new NpgsqlCommand(
-                    "CALL create_schedule(@trainId, @date::date, @departureTime::time, @weekdays::text)", conn);
+                    "CALL create_schedule(@trainId, @date::date, @departureTime::time, @weekdays::text)",
+                    conn);
 
                 cmd.Parameters.AddWithValue("trainId", trainId);
-                cmd.Parameters.AddWithValue("date", date); // приведение сделает ::date
-                cmd.Parameters.AddWithValue("departureTime", departureTime); // ::time
-                cmd.Parameters.AddWithValue("weekdays", weekdays); // ::text
+                cmd.Parameters.AddWithValue("date", date);
+                cmd.Parameters.AddWithValue("departureTime", departureTime);
+                cmd.Parameters.AddWithValue("weekdays", weekdays);
 
                 await cmd.ExecuteNonQueryAsync();
-                return (true, null);
+                return (true, string.Empty);
             }
-            catch (PostgresException ex) when (ex.SqlState == "P0001")
+            catch (PostgresException pgEx) when (pgEx.SqlState == "P0001")
             {
-                return (false, ex.Message); // например: Розклад з такими параметрами вже існує
+                // RAISE EXCEPTION з бізнес-логіки (наприклад, розклад вже існує)
+                return (false, pgEx.Message);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка при виклику процедури create_schedule");
+                _logger.LogError(ex, "Помилка при створенні розкладу для потяга {TrainId}", trainId);
                 return (false, ex.Message);
             }
         }
-
-
-
 
         public async Task<Dictionary<string, object>?> GetScheduleByIdAsync(int scheduleId)
         {
@@ -88,8 +141,7 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                string query = "SELECT * FROM get_schedule_by_id(@scheduleId)";
-                using var cmd = new NpgsqlCommand(query, conn);
+                using var cmd = new NpgsqlCommand("SELECT * FROM get_schedule_by_id(@scheduleId)", conn);
                 cmd.Parameters.AddWithValue("scheduleId", scheduleId);
 
                 using var reader = await cmd.ExecuteReaderAsync();
@@ -100,7 +152,7 @@ namespace train4.Services.Implementation
                         ["schedule_id"] = reader.GetInt32(reader.GetOrdinal("schedule_id")),
                         ["train_id"] = reader.GetInt32(reader.GetOrdinal("train_id")),
                         ["date"] = reader.GetDateTime(reader.GetOrdinal("date")),
-                        ["weekdays"] = reader.GetString(reader.GetOrdinal("weekdays")),
+                        ["weekdays"] = reader.IsDBNull(reader.GetOrdinal("weekdays")) ? string.Empty : reader.GetString(reader.GetOrdinal("weekdays")),
                         ["departure_time"] = reader.GetTimeSpan(reader.GetOrdinal("departure_time")),
                         ["train_number"] = reader.GetInt32(reader.GetOrdinal("train_number"))
                     };
@@ -115,7 +167,6 @@ namespace train4.Services.Implementation
             }
         }
 
-
         public async Task<(bool CanEdit, string Reason)> CanEditScheduleAsync(int scheduleId)
         {
             try
@@ -123,56 +174,58 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                string query = "SELECT * FROM can_edit_schedule(@scheduleId)";
-                using var cmd = new NpgsqlCommand(query, conn);
+                using var cmd = new NpgsqlCommand("SELECT * FROM can_edit_schedule(@scheduleId)", conn);
                 cmd.Parameters.AddWithValue("scheduleId", scheduleId);
 
                 using var reader = await cmd.ExecuteReaderAsync();
                 if (await reader.ReadAsync())
                 {
-                    bool canEdit = reader.GetBoolean(reader.GetOrdinal("can_edit"));
-                    string reason = reader.GetString(reader.GetOrdinal("reason"));
-                    return (canEdit, reason);
+                    return (
+                        reader.GetBoolean(reader.GetOrdinal("can_edit")),
+                        reader.GetString(reader.GetOrdinal("reason"))
+                    );
                 }
 
                 return (false, "Помилка виконання функції");
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Помилка перевірки можливості редагування розкладу {ScheduleId}", scheduleId);
+                _logger.LogError(ex,
+                    "Помилка перевірки можливості редагування розкладу {ScheduleId}", scheduleId);
                 return (false, "Помилка перевірки");
             }
         }
 
-
-        public async Task<(bool Success, string ErrorMessage, string WarningMessage)> UpdateScheduleAsync(int scheduleId, int trainId, DateTime date, TimeSpan departureTime, string weekdays)
+        public async Task<(bool Success, string ErrorMessage, string WarningMessage)> UpdateScheduleAsync(
+            int scheduleId, int trainId, DateTime date, TimeSpan departureTime, string weekdays)
         {
             try
             {
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                using var cmd = new NpgsqlCommand("CALL update_schedule(@scheduleId, @trainId, @date, @departureTime, @weekdays)", conn);
+                using var cmd = new NpgsqlCommand(
+                    "CALL update_schedule(@scheduleId, @trainId, @date, @departureTime, @weekdays)",
+                    conn);
+
                 cmd.Parameters.AddWithValue("scheduleId", scheduleId);
                 cmd.Parameters.AddWithValue("trainId", trainId);
                 cmd.Parameters.AddWithValue("date", date.Date);
                 cmd.Parameters.Add("departureTime", NpgsqlTypes.NpgsqlDbType.Time).Value = departureTime;
                 cmd.Parameters.AddWithValue("weekdays", weekdays);
 
-
                 await cmd.ExecuteNonQueryAsync();
-                return (true, null, null);
+                return (true, string.Empty, string.Empty);
             }
-            catch (PostgresException pgex)
+            catch (PostgresException pgEx)
             {
-                // Вивід помилки з raise exception
-                _logger.LogWarning(pgex, "Помилка бізнес-логіки при оновленні розкладу {ScheduleId}", scheduleId);
-                return (false, pgex.MessageText, null);
+                _logger.LogWarning(pgEx, "Помилка бізнес-логіки при оновленні розкладу {ScheduleId}", scheduleId);
+                return (false, pgEx.MessageText, string.Empty);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Серверна помилка при оновленні розкладу {ScheduleId}", scheduleId);
-                return (false, "Серверна помилка", null);
+                return (false, "Серверна помилка", string.Empty);
             }
         }
 
@@ -183,9 +236,9 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                using var cmd = new NpgsqlCommand("CALL toggle_schedule_status(@scheduleId, @newStatus)", conn);
+                using var cmd = new NpgsqlCommand(
+                    "CALL toggle_schedule_status(@scheduleId, @newStatus)", conn);
                 cmd.Parameters.AddWithValue("scheduleId", scheduleId);
-
                 var newStatusParam = new NpgsqlParameter("newStatus", NpgsqlTypes.NpgsqlDbType.Boolean)
                 {
                     Direction = System.Data.ParameterDirection.Output
@@ -194,13 +247,13 @@ namespace train4.Services.Implementation
 
                 await cmd.ExecuteNonQueryAsync();
 
-                bool newStatus = (bool)newStatusParam.Value;
+                var newStatus = (bool)newStatusParam.Value;
                 return (true, "Статус розкладу змінено", newStatus);
             }
-            catch (PostgresException pgex)
+            catch (PostgresException pgEx)
             {
-                _logger.LogWarning(pgex, "Помилка логіки при зміні статусу розкладу {ScheduleId}", scheduleId);
-                return (false, pgex.MessageText, false);
+                _logger.LogWarning(pgEx, "Помилка логіки при зміні статусу розкладу {ScheduleId}", scheduleId);
+                return (false, pgEx.MessageText, false);
             }
             catch (Exception ex)
             {
@@ -209,6 +262,7 @@ namespace train4.Services.Implementation
             }
         }
 
+        // ─── ДЕТАЛІ РОЗКЛАДУ ──────────────────────────────────────────────────────
 
         public async Task<Dictionary<string, object>?> GetScheduleDetailsAsync(int scheduleId)
         {
@@ -217,10 +271,10 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                string query = @"
-                            SELECT * 
-                            FROM schedule_details_view
-                            WHERE schedule_id = @scheduleId";
+                const string query = @"
+                    SELECT *
+                    FROM schedule_details_view
+                    WHERE schedule_id = @scheduleId";
 
                 using var cmd = new NpgsqlCommand(query, conn);
                 cmd.Parameters.AddWithValue("scheduleId", scheduleId);
@@ -233,7 +287,7 @@ namespace train4.Services.Implementation
                         ["schedule_id"] = reader.GetInt32(reader.GetOrdinal("schedule_id")),
                         ["train_id"] = reader.GetInt32(reader.GetOrdinal("train_id")),
                         ["date"] = reader.GetDateTime(reader.GetOrdinal("date")),
-                        ["weekdays"] = reader.GetString(reader.GetOrdinal("weekdays")),
+                        ["weekdays"] = reader.IsDBNull(reader.GetOrdinal("weekdays")) ? string.Empty : reader.GetString(reader.GetOrdinal("weekdays")),
                         ["departure_time"] = reader.GetTimeSpan(reader.GetOrdinal("departure_time")),
                         ["train_number"] = reader.GetInt32(reader.GetOrdinal("train_number")),
                         ["carriage_count"] = reader.GetInt32(reader.GetOrdinal("carriage_count")),
@@ -242,8 +296,8 @@ namespace train4.Services.Implementation
                         ["total_revenue"] = reader.GetDecimal(reader.GetOrdinal("total_revenue"))
                     };
 
-                    // Отримання маршруту — можна винести окремо, або включити у View як підзапит
-                    var routeInfo = await GetTrainRouteAsync((int)schedule["train_id"]);
+                    var trainId = (int)schedule["train_id"];
+                    var routeInfo = await GetTrainRouteAsync(trainId);
                     schedule["route"] = routeInfo.Route;
                     schedule["has_route"] = routeInfo.HasRoute;
 
@@ -259,6 +313,7 @@ namespace train4.Services.Implementation
             }
         }
 
+        // ─── ПОТЯГИ ───────────────────────────────────────────────────────────────
 
         public async Task<List<Dictionary<string, object>>> GetActiveTrainsAsync()
         {
@@ -268,9 +323,8 @@ namespace train4.Services.Implementation
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                string query = "SELECT * FROM active_trains_view ORDER BY train_number";
-
-                using var cmd = new NpgsqlCommand(query, conn);
+                using var cmd = new NpgsqlCommand(
+                    "SELECT * FROM active_trains_view ORDER BY train_number", conn);
                 using var reader = await cmd.ExecuteReaderAsync();
 
                 while (await reader.ReadAsync())
@@ -291,29 +345,25 @@ namespace train4.Services.Implementation
             return trains;
         }
 
-
-        public async Task<(bool HasRoute, string TrainNumber, List<Dictionary<string, object>> Route)> GetTrainRouteAsync(int trainId)
+        public async Task<(bool HasRoute, string TrainNumber, List<Dictionary<string, object>> Route)>
+            GetTrainRouteAsync(int trainId)
         {
             var route = new List<Dictionary<string, object>>();
-            string trainNumber = "Невідомо";
+            var trainNumber = "Невідомо";
 
             try
             {
                 using var conn = new NpgsqlConnection(GetCurrentConnectionString());
                 await conn.OpenAsync();
 
-                // Отримуємо номер поїзда (можна теж виносити у функцію при бажанні)
-                string getTrainQuery = "SELECT get_train_number(@trainId)";
-                using (var trainCmd = new NpgsqlCommand(getTrainQuery, conn))
+                using (var trainCmd = new NpgsqlCommand("SELECT get_train_number(@trainId)", conn))
                 {
                     trainCmd.Parameters.AddWithValue("trainId", trainId);
                     var result = await trainCmd.ExecuteScalarAsync();
                     trainNumber = result?.ToString() ?? "Невідомо";
                 }
 
-                // Отримуємо маршрут через збережену функцію
-                string routeQuery = "SELECT * FROM get_train_route(@trainId)";
-                using var cmd = new NpgsqlCommand(routeQuery, conn);
+                using var cmd = new NpgsqlCommand("SELECT * FROM get_train_route(@trainId)", conn);
                 cmd.Parameters.AddWithValue("trainId", trainId);
 
                 using var reader = await cmd.ExecuteReaderAsync();
@@ -337,60 +387,5 @@ namespace train4.Services.Implementation
                 return (false, trainNumber, route);
             }
         }
-
-        public async Task<List<Dictionary<string, object>>> GetSchedulesWithFiltersAsync(
-            int? trainId = null,
-            DateTime? fromDate = null,
-            DateTime? toDate = null,
-            bool? isActive = null)
-        {
-            var schedules = new List<Dictionary<string, object>>();
-            try
-            {
-                using var conn = new NpgsqlConnection(GetCurrentConnectionString());
-                await conn.OpenAsync();
-
-                using var cmd = new NpgsqlCommand(@"
-            SELECT * FROM get_schedules_with_filters(
-                @trainId::INTEGER,
-                @fromDate::DATE,
-                @toDate::DATE,
-                @isActive::BOOLEAN
-            )", conn);
-
-                cmd.Parameters.AddWithValue("trainId", trainId.HasValue ? trainId.Value : (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("fromDate", fromDate.HasValue ? fromDate.Value.Date : (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("toDate", toDate.HasValue ? toDate.Value.Date : (object)DBNull.Value);
-                cmd.Parameters.AddWithValue("isActive", isActive.HasValue ? isActive.Value : (object)DBNull.Value);
-
-                using var reader = await cmd.ExecuteReaderAsync();
-                while (await reader.ReadAsync())
-                {
-                    schedules.Add(new Dictionary<string, object>
-                    {
-                        ["schedule_id"] = reader.GetInt32(reader.GetOrdinal("schedule_id")),
-                        ["train_id"] = reader.GetInt32(reader.GetOrdinal("train_id")),
-                        ["date"] = reader.GetDateTime(reader.GetOrdinal("date")),
-                        ["weekdays"] = reader.GetString(reader.GetOrdinal("weekdays")),
-                        ["departure_time"] = reader.GetTimeSpan(reader.GetOrdinal("departure_time")),
-                        ["train_number"] = reader.GetInt32(reader.GetOrdinal("train_number")),
-                        ["train_is_active"] = reader.GetBoolean(reader.GetOrdinal("train_is_active")),
-                        ["tickets_count"] = reader.GetInt32(reader.GetOrdinal("tickets_count"))
-                    });
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Помилка при отриманні розкладів з фільтрами");
-            }
-
-            return schedules;
-        }
-
-
-
-
-
-
     }
 }

@@ -378,16 +378,27 @@
                         <th width="250px">Дії</th>
                     </tr>
                 </thead>
+                <!-- Исправленная часть таблицы -->
                 <tbody>
                     @foreach (var schedule in schedules.OrderBy(s => (DateTime)s["date"]))
                     {
                         <tr>
                             <td><strong>№@schedule["train_number"]</strong></td>
-                            <td>@((DateTime)schedule["date"]).ToString("dd.MM.yyyy")</td>
+                            <td>
+                                @{
+                                    var scheduleDate = (DateTime)schedule["date"];
+                                }
+                                @scheduleDate.ToString("dd.MM.yyyy")
+                            </td>
                             <td>
                                 <span class="weekdays-badge">@schedule["weekdays"]</span>
                             </td>
-                            <td><strong>@((TimeSpan)schedule["departure_time"]).ToString("hh\:mm")</strong></td>
+                            <td>
+                                @{
+                                    var departureTime = (TimeSpan)schedule["departure_time"];
+                                }
+                                <strong>@departureTime.ToString(@"hh\:mm")</strong>
+                            </td>
                             <td>
                                 <span class="badge @((bool)schedule["train_is_active"] ? "bg-success" : "bg-secondary")">
                                     @((bool)schedule["train_is_active"] ? "Активний" : "Неактивний")
@@ -403,7 +414,7 @@
                                         <i class="bi bi-info-circle"></i> Деталі
                                     </a>
 
-                                    @if (Convert.ToInt32(schedule["tickets_count"]) == 0 && (DateTime)schedule["date"] >= DateTime.Today)
+                                    @if (Convert.ToInt32(schedule["tickets_count"]) == 0 && scheduleDate >= DateTime.Today)
                                     {
                                         <a asp-action="EditSchedule" asp-route-id="@schedule["schedule_id"]"
                                            class="btn btn-sm btn-warning" title="Редагувати розклад">

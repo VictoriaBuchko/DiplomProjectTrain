@@ -1,6 +1,6 @@
 ﻿using System.ComponentModel.DataAnnotations;
 
-namespace train2.Models
+namespace train4.Models
 {
     // Оновіть клас Client в AllModels.cs
 

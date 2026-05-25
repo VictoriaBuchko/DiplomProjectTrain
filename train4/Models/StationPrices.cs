@@ -1,7 +1,7 @@
 ﻿using System.ComponentModel.DataAnnotations.Schema;
 using System.ComponentModel.DataAnnotations;
 
-namespace train2.Models
+namespace train4.Models
 {
     public class StationPrices
     {
@@ -25,7 +25,7 @@ namespace train2.Models
         [Display(Name = "Дата встановлення ціни")]
         public DateTime curr_date { get; set; } = DateTime.Now;
 
-        // ИЗМЕНЕНО: Навігаційні властивості теперь ссылаются на Stations
+        //Навігаційні властивості теперь ссылаются на Stations
         [ForeignKey("from_sequence_id")]
         public virtual Stations FromStation { get; set; }
 
